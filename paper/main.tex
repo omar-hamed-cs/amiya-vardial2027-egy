@@ -1,0 +1,344 @@
+% ==============================================================================
+% SemEval / ACL-Formatted Final Project Paper Scaffold
+% Option 3: AMIYA Shared Task (VarDial 2027) — Egyptian Arabic (egy)
+%
+% NOTE: Compiles cleanly out-of-the-box with standard `article` + `twocolumn`
+% (ACL geometry). To switch to the official ACL/EMNLP camera-ready style file
+% on Overleaf, replace the geometry/font block with `\usepackage[review]{acl}`.
+%
+% ZERO FABRICATED RESULTS: Every empirical value uses explicit
+% `[TBD_FROM_A100_RUN]` placeholders until real Google Colab A100 runs complete
+% and `src/analyze_results.py` generates `results/analysis/tables.tex`.
+% ==============================================================================
+\documentclass[11pt,a4paper,twocolumn]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[margin=2.0cm,columnsep=0.6cm]{geometry}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{natbib}
+% Default style compiles cleanly out-of-the-box; switch to `acl_natbib` with acl.sty on Overleaf:
+\bibliographystyle{plainnat}
+% \bibliographystyle{acl_natbib}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=blue!60!black,
+    urlcolor=blue!60!black
+}
+
+\newcommand{\tbd}{\texttt{[TBD\_FROM\_A100\_RUN]}}
+
+\title{\textbf{Stepping Beyond MSA Drift: Controlled Prompting and LoRA Adaptation of NileChat-3B for Egyptian Arabic in the AMIYA Shared Task}}
+
+\author{
+  \textbf{[Member 1 Name]}$^{1}$, \textbf{[Member 2 Name]}$^{1}$, \textbf{[Member 3 Name]}$^{1}$, \textbf{[Member 4 Name]}$^{1}$ \\
+  $^{1}$Department of Computer Science / Natural Language Processing Course Project \\
+  \texttt{\{member1, member2, member3, member4\}@university.edu}
+}
+
+\date{}
+
+\begin{document}
+\maketitle
+
+% ==============================================================================
+% ABSTRACT
+% ==============================================================================
+\begin{abstract}
+Despite rapid progress in multilingual Large Language Models (LLMs), Colloquial/Dialectal Arabic (DA) remains substantially underserved compared to Modern Standard Arabic (MSA). Even when explicitly prompted in Egyptian Arabic (\texttt{egy}), aligned LLMs frequently exhibit \emph{MSA drift}, reverting to formal registers due to post-training bias. In this work, we present a reproducible, controlled empirical study for the \textbf{AMIYA Shared Task (VarDial 2027)} targeting Egyptian Arabic, evaluated rigorously on the official \textbf{AL-QASIDA} development benchmark across monolingual generation, cross-lingual instruction following, and four-direction machine translation (\texttt{egy-eng}, \texttt{egy-msa}, \texttt{eng-egy}, \texttt{msa-egy}). Comparing against the official \texttt{Llama-3.1-8B-Instruct} baseline, we investigate a compact dialect-specialized 3B model (\texttt{UBC-NLP/NileChat-3B}) across four controlled variants (all fixed seed \texttt{42}): (1) zero-shot evaluation, (2) task-aware Egyptian dialect system and few-shot prompting, (3) native \texttt{bfloat16} Low-Rank Adaptation (LoRA) fine-tuning on AMIYA-compliant Egyptian training data, and (4) combined LoRA and dialectal prompting. On the AL-QASIDA development suite, our best variant achieves \tbd{} Monolingual ADI2, \tbd{} Cross-lingual ADI2, and \tbd{} average MT chrF++, corresponding to a \tbd{} gain over the baseline. Our quantitative error taxonomy and qualitative inspection further dissect remaining failure modes into language-ID failures, MSA drift, and cross-dialectal confusion. Code, patches, prompts, and A100 runner notebooks are publicly documented for full reproducibility.
+\end{abstract}
+
+% ==============================================================================
+% 1. INTRODUCTION
+% ==============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Arabic is a prototypical example of \emph{diglossia} \citep{ferguson1959diglossia}: Modern Standard Arabic (MSA) functions as the standardized written register for journalism, education, and formal discourse, whereas regional varieties of Dialectal Arabic (DA) serve as the primary spoken and informal written medium for over 400 million speakers across the Middle East and North Africa. Egyptian Arabic (\emph{Masri}, ISO~639-3: \texttt{arz}, benchmark tag: \texttt{egy}) is the most widely spoken and culturally visible Arabic dialect, yet contemporary LLMs still struggle to generate natural, idiomatic Egyptian Arabic reliably.
+
+Recent systematic evaluation via the \textbf{AL-QASIDA} benchmark \citep{robinson-etal-2025-al} revealed a striking \emph{understanding--generation asymmetry}: general-purpose LLMs often comprehend dialectal prompts reasonably well, yet show strong \emph{reluctance} to generate dialectal Arabic, frequently drifting back into MSA during open-ended generation and cross-lingual instruction following. This reluctance is amplified by post-training alignment pipelines (SFT and RLHF) that heavily favor English and formal MSA responses. The \textbf{AMIYA (VarDial 2027)} shared task directly addresses this gap by challenging participants to build dialect-faithful Arabic language models evaluated systematically via AL-QASIDA.
+
+In this paper, we focus specifically on \textbf{Egyptian Arabic (\texttt{egy})} and ask three focused research questions:
+\begin{enumerate}
+    \item \textbf{RQ1 (Specialized Small Model vs.\ Large Baseline):} How does a compact, dialect-adapted 3B model (\texttt{UBC-NLP/NileChat-3B}; \citealp{elmekki2025nilechat}) compare to the 8B general-purpose AMIYA baseline (\texttt{Llama-3.1-8B-Instruct}) across AL-QASIDA monolingual, cross-lingual, and four-direction MT splits?
+    \item \textbf{RQ2 (Prompt Steering vs.\ Parameter Adaptation):} Under strictly controlled evaluation (identical decoding, chat template, and seed \texttt{42}), how much MSA drift can be mitigated via task-aware Egyptian dialect system/few-shot prompting versus native \texttt{bfloat16} LoRA fine-tuning on AMIYA-compliant training data?
+    \item \textbf{RQ3 (Synergy \& Trade-offs):} Do LoRA adaptation and dialect-targeted prompting combine additively, and do dialect-fidelity gains come at any cost to translation adequacy (\texttt{egy-eng}, \texttt{egy-msa})?
+\end{enumerate}
+
+\paragraph{Contributions.} Our project makes four concrete contributions:
+\begin{itemize}
+    \item \textbf{Clean, Reproducible AL-QASIDA Harness:} Rather than brittle runtime monkey-patching, we cleanly extend \texttt{JHU-CLSP/al-qasida} with native \texttt{bfloat16} single-GPU batched inference, verified Qwen2 chat-template handling, all four Egyptian MT directions, PEFT LoRA adapter merging, prompt-ablation CLI support, and fixed score correction (\texttt{correct\_scores.py}).
+    \item \textbf{Controlled Five-System Ablation Study:} We evaluate the official \texttt{Llama-3.1-8B} baseline alongside four controlled \texttt{NileChat-3B} variants isolating backbone specialization, task-aware prompting, LoRA SFT, and their combination.
+    \item \textbf{AMIYA-Compliant Training Pipeline:} We provide a reproducible A100 LoRA/QLoRA trainer with assistant-only loss masking and automated guards prohibiting training on off-limits evaluation corpora.
+    \item \textbf{Fine-Grained Error Taxonomy:} We quantify LID failures, MSA drift ($\text{ALDi} < 0.30$), and wrong-dialect confusion ($\text{ALDi} \ge 0.30$, $\text{NADI} < 0.50$) alongside qualitative failure cases.
+\end{itemize}
+
+% ==============================================================================
+% 2. BACKGROUND & RELATED WORK
+% ==============================================================================
+\section{Background and Related Work}
+\label{sec:related}
+
+\paragraph{Dialectal Arabic Evaluation and AL-QASIDA.}
+Early Arabic dialect NLP centered on discriminative identification tasks such as NADI \citep{abdul-mageed-etal-2024-nadi} and parallel travel corpora such as MADAR-26 \citep{bouamor-etal-2018-madar}. Measuring \emph{generative} dialect fidelity is substantially harder because an LLM may output fluent Arabic that is nonetheless formal MSA or the wrong regional dialect. \citet{keleg-etal-2023-aldi} introduced \textbf{ALDi} (Arabic Level of Dialectness), a continuous regression score in $[0,1]$ capturing divergence from MSA. Building on ALDi, NADI dialect classifiers, and fastText language identification, \citet{robinson-etal-2025-al} introduced \textbf{AL-QASIDA} and the composite \textbf{ADI2} metric, evaluating models across monolingual dialectal prompts (e.g., HABIBI lyrics \citep{el-haj-2020-habibi}, FLORES \citep{nllb2022flores}), cross-lingual English-to-dialect prompts (Cohere, Okapi, ShareGPT), and bidirectional dialectal machine translation.
+
+\paragraph{Arabic and Dialect-Specialized LLMs.}
+General multilingual models such as \texttt{Llama-3.1} \citep{grattafiori2024llama3} and \texttt{Qwen2.5} \citep{qwen2024qwen25} cover MSA broadly but under-represent colloquial morphology and orthography. \textbf{NileChat-3B} \citep{elmekki2025nilechat} adapts the Qwen2.5-3B architecture specifically for Egyptian and Moroccan communities across both Arabic script and Arabizi via culturally grounded synthetic data and continued pre-training/instruction tuning, demonstrating strong regional capability at 3B scale.
+
+\paragraph{Prompt Steering and Parameter-Efficient Fine-Tuning.}
+\citet{robinson-etal-2025-al} showed that few-shot dialect examples can partially overcome LLM reluctance to generate DA. Complementarily, \textbf{LoRA} \citep{hu2022lora} and \textbf{QLoRA} \citep{dettmers2023qlora} enable compute-efficient adaptation of billions-parameter LLMs by injecting low-rank update matrices into attention and MLP projections while freezing base weights. Our work systematically tests whether prompting, LoRA fine-tuning, or their combination yields the strongest Egyptian fidelity without degrading translation quality.
+
+% ==============================================================================
+% 3. SYSTEM DESCRIPTION
+% ==============================================================================
+\section{System Description}
+\label{sec:system}
+
+\subsection{Backbone Models and Chat-Template Alignment}
+We benchmark against the official AMIYA baseline \texttt{meta-llama/Meta-Llama-3.1-8B-Instruct} (\texttt{--llm llama}) and build our primary variants on \texttt{UBC-NLP/NileChat-3B} (\texttt{--llm nilechat}), a 3B-parameter Qwen2.5-based causal LM.
+
+A critical engineering detail in AL-QASIDA is prompt formatting: upstream \texttt{evaluator.py} only activated chat templates when the substring \texttt{"instruct"} appeared in the model identifier, and its \texttt{clean\_text()} routine expected raw strings rather than chat-message lists. Left unpatched, \texttt{NileChat-3B} either crashes or bypasses its Qwen2 ChatML template (\texttt{<|im\_start|>...<|im\_end|>}), severely degrading response coherence. We directly patch \texttt{evaluator.py} so \texttt{NileChat-3B} consistently receives structured chat turns while preserving safe string cleaning inside each turn.
+
+\subsection{Variant 2: Task-Aware Egyptian Prompting}
+In Variant~2 (\texttt{nilechat\_prompt}), we inject a versioned structured prompt template (\texttt{src/prompts/egy\_fewshot\_v2.json}) containing:
+\begin{enumerate}
+    \item An explicit Egyptian Arabic system instruction directing the model to use natural everyday Cairo/Egyptian colloquial phrasing and avoid reverting to formal MSA.
+    \item Two newly authored, everyday Egyptian Arabic few-shot chat turns (covering exam preparation and quick home cooking—guaranteed zero overlap with any benchmark dataset).
+    \item \textbf{Task-aware MT routing:} While \texttt{monolingual}, \texttt{crosslingual}, \texttt{eng-egy}, and \texttt{msa-egy} receive the Egyptian-output system prompt and Egyptian few-shot demonstrations, \texttt{egy-eng} and \texttt{egy-msa} automatically switch to English-target and MSA-target translation instructions so the dialect prompt never forces erroneous Egyptian output on out-of-Egyptian translation directions.
+\end{enumerate}
+
+\subsection{Variant 3: Native \texttt{bfloat16} LoRA Fine-Tuning}
+In Variant~3 (\texttt{nilechat\_lora}), we fine-tune \texttt{UBC-NLP/NileChat-3B} using \texttt{src/train\_qlora.py} on approved AMIYA Egyptian Arabic training data. Because a 3B model requires only $\sim$6.5\,GB of weights in \texttt{bfloat16}, we run full-precision \texttt{bfloat16} LoRA on an NVIDIA A100 (40/80\,GB) rather than 4-bit quantization (while preserving an optional \texttt{--use-4bit} QLoRA path for smaller GPUs).
+
+We inject LoRA adapters ($r=16$, $\alpha=32$, dropout $0.05$) into all Qwen2 attention and feed-forward linear projections (\texttt{q\_proj}, \texttt{k\_proj}, \texttt{v\_proj}, \texttt{o\_proj}, \texttt{gate\_proj}, \texttt{up\_proj}, \texttt{down\_proj}). For instruction/chat training examples, we apply \textbf{assistant-only loss masking}, setting token labels prior to the assistant turn to $-100$ so gradient updates concentrate strictly on generating authentic Egyptian Arabic completions. At inference time, the adapter is merged cleanly into base weights via \texttt{merge\_and\_unload()} for zero latency overhead.
+
+\subsection{Variant 4: Combined LoRA + Dialect Prompting}
+Variant~4 (\texttt{nilechat\_lora\_prompt}) combines the merged LoRA adapter from Variant~3 with the task-aware Egyptian prompt template from Variant~2 to test whether parameter-level adaptation and inference-time prompt steering provide complementary gains.
+
+% ==============================================================================
+% 4. EXPERIMENTAL SETUP
+% ==============================================================================
+\section{Experimental Setup}
+\label{sec:setup}
+
+\subsection{Benchmark Splits and AMIYA Data Compliance}
+All evaluations use the official \textbf{AL-QASIDA} development splits for Egyptian Arabic (\texttt{egy}):
+\begin{itemize}
+    \item \textbf{Monolingual (\texttt{egy}):} HABIBI lyrics and FLORES \texttt{dev} monolingual prompts (plus MADAR-26/NADI splits where present).
+    \item \textbf{Cross-lingual (\texttt{egy}):} English prompts requesting Egyptian Arabic replies across Cohere (\texttt{hehe}), Okapi, and ShareGPT.
+    \item \textbf{Machine Translation:} All four Egyptian directions (\texttt{egy-eng}, \texttt{egy-msa}, \texttt{eng-egy}, \texttt{msa-egy}) generated strictly from FLORES \texttt{dev} (\texttt{arz\_Arab}, \texttt{arb\_Arab}, \texttt{eng\_Latn}).
+\end{itemize}
+
+\paragraph{Strict Compliance (Open Track).} Per AMIYA (VarDial 2027) rules, we \emph{never} train on FLORES \texttt{devtest}, MADAR-26 \texttt{test}, Palm/PalmX, Alexandria, or AL-QASIDA dev prompts. Our scripts enforce this programmatically via split assertions in \texttt{download\_flores.py} and dataset-name blocklist checks in \texttt{src/train\_qlora.py}. For LoRA fine-tuning under the AMIYA Open Track (Notebook~02), we use the public, Apache-2.0 Egyptian Arabic instruction and multi-turn conversation corpus \texttt{ptrdvn/kakugo-arz} \citep{devine2026kakugo} (41,902 \texttt{arz} dialogues derived strictly from \texttt{FineWeb-2} Egyptian Arabic and translated \texttt{BAAI/Infinity-Instruct}, with zero overlap with off-limits benchmarks), stripping \texttt{<think>...</think>} traces and filtering non-Arabic replies (\texttt{min\_arabic\_ratio=0.30}), sampled to 10,000 clean dialogues split 95\%/5\% train/validation with seed \texttt{42}.
+
+\subsection{Evaluation Metrics}
+Following \citet{robinson-etal-2025-al}, we report:
+\begin{itemize}
+    \item \textbf{LID Accuracy (\texttt{acc}):} Binary Arabic language verification using \texttt{facebook/fasttext-language-identification}. Non-Arabic outputs receive $0$ on downstream dialect scores.
+    \item \textbf{ALDi (\texttt{dialectness}):} Continuous dialectness in $[0,1]$ predicted by \texttt{AMR-KELEG/Sentence-ALDi} \citep{keleg-etal-2023-aldi}.
+    \item \textbf{NADI (\texttt{prob} / \texttt{macro\_prob}):} Target Egyptian class probability (and Nile macro-dialect probability) from \texttt{AMR-KELEG/NADI2024-baseline}.
+    \item \textbf{ADI2 (\texttt{score}):} Joint dialect fidelity metric:
+    \begin{equation}
+        \text{ADI2}(y) = \mathbb{I}[\text{LID}(y) \in \text{Ara}] \cdot \text{ALDi}(y) \cdot P_{\text{NADI}}(\texttt{egy} \mid y)
+    \end{equation}
+    \item \textbf{MT Quality:} Corpus \textbf{chrF++} \citep{popovic-2017-chrf} (\texttt{word\_order=2}), official AL-QASIDA \textbf{chrF}, and \textbf{spBLEU} (\texttt{flores200} tokenization) via \texttt{sacrebleu}, alongside ADI2 on into-Egyptian directions (\texttt{eng-egy}, \texttt{msa-egy}).
+\end{itemize}
+All outputs pass through our fixed \texttt{correct\_scores.py} pipeline to strip any echoed prompt prefixes before finalizing metrics.
+
+\subsection{Implementation and Hyperparameters}
+All experiments run on Google Colab NVIDIA A100 GPUs (TF32 enabled, native \texttt{bfloat16}), deterministic greedy decoding (\texttt{do\_sample=False}, \texttt{max\_new\_tokens=128}), batch size 32 for 3B models (16 for 8B baseline), and fixed random seed \texttt{42}. LoRA hyperparameters are summarized in Table~\ref{tab:hparams}. Local CI verification was executed end-to-end on CPU using \texttt{trl-internal-testing/tiny-Qwen2ForCausalLM-2.5} (\texttt{--cpu --max-samples 2}).
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Hyperparameter} & \textbf{Value} \\
+\midrule
+Base Model & \texttt{UBC-NLP/NileChat-3B} \\
+Precision / Hardware & Native \texttt{bfloat16}, A100 (TF32) \\
+LoRA Rank ($r$) / Alpha ($\alpha$) & $16$ / $32$ \\
+LoRA Dropout & $0.05$ \\
+Target Modules & \texttt{q,k,v,o,gate,up,down\_proj} \\
+Optimizer / Schedule & AdamW / Cosine (5\% warmup) \\
+Learning Rate / Weight Decay & $2 \times 10^{-4}$ / $0.01$ \\
+Effective Batch Size & $16$ ($4 \times 4$ grad accum) \\
+Epochs / Max Seq Length & $2$ / $1024$ \\
+Random Seed & \texttt{42} \\
+\bottomrule
+\end{tabular}
+\caption{LoRA fine-tuning hyperparameters for Variant~3 and Variant~4 (\texttt{src/train\_qlora.py}).}
+\label{tab:hparams}
+\end{table}
+
+% ==============================================================================
+% 5. RESULTS
+% ==============================================================================
+\section{Results}
+\label{sec:results}
+
+\noindent\textit{Note: All numeric cells below carry explicit \tbd{} placeholders to be populated directly from \texttt{results/analysis/tables.tex} generated after completing Colab A100 Notebooks 01--03.}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{System / Variant} & \multicolumn{3}{c}{\textbf{Monolingual (\texttt{egy})}} & \multicolumn{3}{c}{\textbf{Cross-lingual (\texttt{egy})}} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-7}
+ & \textbf{ALDi} & \textbf{NADI} & \textbf{ADI2} & \textbf{ALDi} & \textbf{NADI} & \textbf{ADI2} \\
+\midrule
+Baseline: \texttt{Llama-3.1-8B-Instruct} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+Variant 1: \texttt{NileChat-3B} (Zero-Shot) & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+Variant 2: \texttt{NileChat-3B} + EGY Prompt & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+Variant 3: \texttt{NileChat-3B} + LoRA & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+Variant 4: \texttt{NileChat-3B} + LoRA + Prompt & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+\bottomrule
+\end{tabular}
+\caption{AL-QASIDA development results on Egyptian Arabic (\texttt{egy}) Monolingual and Cross-lingual generation (macro-averaged across genres, seed \texttt{42}). Replace with \texttt{results/analysis/tables.tex} after A100 runs.}
+\label{tab:main-mono-xling}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{System / Variant} & \textbf{egy-eng} & \textbf{egy-msa} & \textbf{eng-egy} & \textbf{msa-egy} & \textbf{Avg chrF++} & \textbf{To-EGY ADI2} \\
+\midrule
+Baseline: \texttt{Llama-3.1-8B-Instruct} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+Variant 1: \texttt{NileChat-3B} (Zero-Shot) & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+Variant 2: \texttt{NileChat-3B} + EGY Prompt & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+Variant 3: \texttt{NileChat-3B} + LoRA & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+Variant 4: \texttt{NileChat-3B} + LoRA + Prompt & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+\bottomrule
+\end{tabular}
+\caption{AL-QASIDA Machine Translation development results across all four Egyptian Arabic directions (chrF++ corpus scores and mean ADI2 on into-Egyptian directions).}
+\label{tab:main-mt}
+\end{table*}
+
+\subsection{Monolingual and Cross-Lingual Generation}
+Table~\ref{tab:main-mono-xling} compares all five controlled configurations on Monolingual and Cross-lingual \texttt{egy} splits. Once A100 outputs are generated, we will include \texttt{results/analysis/fig\_monolingual\_crosslingual\_adi2.png} and discuss: (i) whether 3B \texttt{NileChat-3B} surpasses 8B \texttt{Llama-3.1} in ALDi and ADI2 (\tbd{}), (ii) the incremental gain from task-aware prompting in Variant~2 (\tbd{}), and (iii) the impact of LoRA adaptation in Variants~3 and~4 (\tbd{}), especially on the harder Cross-lingual setting where English prompts frequently trigger MSA drift.
+
+\subsection{Machine Translation Across All Four Directions}
+Table~\ref{tab:main-mt} reports chrF++ across \texttt{egy-eng}, \texttt{egy-msa}, \texttt{eng-egy}, and \texttt{msa-egy}, paired with into-Egyptian ADI2. We will inspect \texttt{results/analysis/fig\_mt\_chrf\_comparison.png} to evaluate the trade-off between lexical fidelity (chrF++) and dialect authenticness (ADI2) when translating into Egyptian Arabic (\tbd{}), as well as verifying that task-aware prompt routing preserves \texttt{egy-eng} and \texttt{egy-msa} translation accuracy (\tbd{}).
+
+\subsection{LoRA Training Convergence}
+Training and validation cross-entropy loss curves from Notebook~02 (\texttt{loss\_curve.png}) verify optimization stability: final training loss = \tbd{}, final validation loss = \tbd{}, validation perplexity = \tbd{}.
+
+% ==============================================================================
+% 6. ANALYSIS & DISCUSSION
+% ==============================================================================
+\section{Analysis and Discussion}
+\label{sec:analysis}
+
+\subsection{Quantitative Error Taxonomy}
+To diagnose \emph{why} generations receive low ADI2, \texttt{src/analyze\_results.py} partitions every Egyptian-target sample into four mutually exclusive categories:
+\begin{enumerate}
+    \item \textbf{LID Failure ($\text{acc} = 0$):} Model responds in English, mixes excessive Latin tokens, or outputs degenerate text.
+    \item \textbf{MSA Drift ($\text{acc} = 1, \text{ALDi} < 0.30$):} Valid Arabic response that defaults to formal Modern Standard Arabic.
+    \item \textbf{Wrong-Dialect Confusion ($\text{acc} = 1, \text{ALDi} \ge 0.30, \text{NADI} < 0.50$):} Colloquial output whose lexical/morphological markers align with non-Egyptian dialects (e.g., Moroccan or Levantine, a key diagnostic given NileChat's dual EGY/MOR training).
+    \item \textbf{Authentic Egyptian ($\text{ADI2} \ge 0.50$):} High-dialectness output confidently classified as Egyptian Arabic.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Variant} & \textbf{LID\%} & \textbf{MSA\%} & \textbf{W.Dial\%} & \textbf{EGY\%} \\
+\midrule
+\texttt{llama} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+\texttt{nilechat} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+\texttt{nilechat\_prompt} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+\texttt{nilechat\_lora} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+\texttt{nilechat\_lora\_prompt} & \tbd{} & \tbd{} & \tbd{} & \tbd{} \\
+\bottomrule
+\end{tabular}
+\caption{Failure-mode taxonomy (\%) on Egyptian-target outputs from \texttt{error\_taxonomy\_summary.csv}: LID failure, MSA drift, wrong-dialect confusion, and strong Egyptian ($\text{ADI2} \ge 0.50$).}
+\label{tab:error-tax}
+\end{table}
+
+\subsection{Qualitative Error Inspection}
+Using \texttt{msa\_drift\_examples.csv}, \texttt{lowest\_adi2\_examples.csv}, and \texttt{lowest\_chrfpp\_mt\_examples.csv}, we inspect concrete examples across genres (HABIBI lyrics vs.\ encyclopedic FLORES vs.\ ShareGPT instructions). Specific findings will be populated after A100 runs (\tbd{}), examining:
+\begin{itemize}
+    \item \textbf{Genre sensitivity:} Whether encyclopedic prompts (FLORES) induce stronger MSA drift than conversational or lyric prompts (HABIBI, ShareGPT) (\tbd{}).
+    \item \textbf{Egyptian vs.\ Moroccan leakage:} Because \texttt{NileChat-3B} was merged across Egyptian and Moroccan sub-models \citep{elmekki2025nilechat}, we specifically inspect whether LoRA fine-tuning on Egyptian-only data suppresses Moroccan lexical interference (\tbd{}).
+    \item \textbf{MT over-literalness vs.\ paraphrasing:} Lowest-chrF++ samples often reveal valid colloquial Egyptian paraphrases penalized by single-reference string matching (\tbd{}).
+\end{itemize}
+
+% ==============================================================================
+% 7. CONCLUSION & FUTURE WORK
+% ==============================================================================
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+
+We presented a clean, reproducible evaluation and adaptation framework for Egyptian Arabic in the AMIYA Shared Task (VarDial 2027) using the official AL-QASIDA benchmark. By eliminating brittle runtime patching, enforcing strict AMIYA data compliance, and structuring five controlled experiments spanning \texttt{Llama-3.1-8B} and \texttt{NileChat-3B} with task-aware prompting and native \texttt{bfloat16} LoRA fine-tuning, our pipeline isolates the exact contribution of backbone specialization, prompt engineering, and parameter adaptation (\tbd{} summary takeaway once A100 runs complete).
+
+Future work includes extending LoRA adaptation with preference optimization (DPO) explicitly penalizing MSA drift using ALDi/NADI reward signals, conducting native Egyptian human evaluation to verify fluency and cultural appropriateness alongside automated ADI2 scores, and evaluating sub-regional Egyptian varieties (Cairene, Alexandrian, Upper Egyptian/Sa'idi).
+
+% ==============================================================================
+% 8. ETHICS, LIMITATIONS & AI-TOOL DISCLOSURE
+% ==============================================================================
+\section*{Ethics, Limitations, and AI-Tool Disclosure}
+\label{sec:ethics}
+
+\paragraph{Limitations.}
+Automated dialect metrics (ALDi, NADI, ADI2) capture lexical and surface morphological cues of dialectness, but cannot fully replace native-speaker judgment of semantic accuracy, pragmatics, humor, or hallucination. Similarly, single-reference MT metrics (chrF++, spBLEU) can under-score valid Egyptian paraphrases due to non-standardized dialectal orthography. Finally, our evaluation focuses on the AL-QASIDA development splits for Egyptian Arabic; generalization to unseen VarDial 2027 blind test prompts remains to be confirmed upon official shared-task release.
+
+\paragraph{Ethical Considerations and Regional Diversity.}
+Egyptian Arabic encompasses substantial internal variation (e.g., Cairene, Delta, Alexandrian, and Sa'idi varieties). Training corpora and automated classifiers like NADI are often skewed toward urban Cairene media, risking under-representation of non-Cairene speakers. We strictly adhere to AMIYA licensing and data-compliance constraints and avoid redistributing gated corpora.
+
+\paragraph{AI-Tool Disclosure.}
+In accordance with course academic integrity policy, we disclose that AI coding assistants (Antigravity / Gemini) were used to assist with repository structuring, clean refactoring of the vendored \texttt{al-qasida} evaluation harness, boilerplate script development (\texttt{src/train\_qlora.py}, \texttt{src/analyze\_results.py}), LaTeX formatting scaffolding, and library compatibility debugging. All experimental design choices, AMIYA training data selection, GPU training/evaluation execution, quantitative and qualitative error interpretation, and final manuscript verification are performed and owned exclusively by the authors. Zero benchmark scores or references were fabricated.
+
+% ==============================================================================
+% REFERENCES
+% ==============================================================================
+\bibliography{references}
+
+% ==============================================================================
+% APPENDIX
+% ==============================================================================
+\appendix
+\section{Individual Contributions}
+\label{app:contributions}
+
+Table~\ref{tab:contributions} documents each team member's concrete modeling, implementation, and experimental ownership (placeholder to be finalized prior to submission).
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{p{2.3cm}p{4.6cm}}
+\toprule
+\textbf{Member} & \textbf{Technical \& Experimental Ownership} \\
+\midrule
+{[Member 1]} & AL-QASIDA harness patching, FLORES \texttt{dev} pipeline, Baseline (\texttt{Llama-3.1-8B}) \& Variant~1 (\texttt{NileChat-3B}) A100 runs \\
+{[Member 2]} & Egyptian dialect prompt engineering (\texttt{egy\_system\_v1}, \texttt{egy\_fewshot\_v2}), Variant~2 runs \& MT routing ablation \\
+{[Member 3]} & AMIYA training data curation \& compliance audit, \texttt{train\_qlora.py} LoRA tuning \& A100 runs (Variants~3--4) \\
+{[Member 4]} & Analysis pipeline (\texttt{analyze\_results.py}), quantitative error taxonomy, qualitative inspection \& paper synthesis \\
+\bottomrule
+\end{tabular}
+\caption{Team individual contributions (every member owns modeling/experiment work).}
+\label{tab:contributions}
+\end{table}
+
+\section{Reproducibility Checklist}
+\label{app:repro}
+\begin{itemize}
+    \item \textbf{Upstream Benchmark:} \texttt{JHU-CLSP/al-qasida}, commit \texttt{34e4dba26d04c8b41e4050753e70538cf152f2b7}, diff exported to \texttt{al-qasida/UPSTREAM\_PATCH.diff}.
+    \item \textbf{Random Seed:} Fixed to \texttt{42} across Python, NumPy, PyTorch, Hugging Face \texttt{Trainer}, and deterministic greedy decoding.
+    \item \textbf{Environment Freeze:} Exported automatically to \texttt{requirements\_frozen.txt} on every Colab A100 run.
+    \item \textbf{CI Smoke Verification:} Verified end-to-end on CPU (\texttt{--cpu --max-samples 2}) with \texttt{trl-internal-testing/tiny-Qwen2ForCausalLM-2.5} prior to A100 execution.
+\end{itemize}
+
+\end{document}

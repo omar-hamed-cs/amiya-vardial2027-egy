@@ -1,0 +1,2293 @@
+diff --git a/data_processing/download_flores.py b/data_processing/download_flores.py
+index c1a6167..84ff97a 100644
+--- a/data_processing/download_flores.py
++++ b/data_processing/download_flores.py
+@@ -1,46 +1,131 @@
++"""
++Download FLORES dev split cleanly for AL-QASIDA (AMIYA Shared Task compliant).
++
++AMIYA Data Compliance:
++  - Strictly uses the `dev` split (NEVER `devtest`).
++  - Compatible with both `datasets>=4.0` (parquet-backed `openlanguagedata/flores_plus`
++    or `facebook/flores` tarball) and legacy `datasets 3.x`.
++"""
++
++import argparse
+ import os
++import tarfile
++from pathlib import Path
++from typing import List, Optional
++
+ from datasets import load_dataset
++from huggingface_hub import hf_hub_download
+ 
+-SPLIT = 'dev' # can also be devtest, as in original AL-QASIDA paper
+-# Do NOT set to devtest for AMIYA shared task
++SPLIT = "dev"  # Strictly dev for AMIYA shared task (NEVER devtest)
+ 
+-DA_ISO_CODES = [ # Which Dialectal Arabic varieties to include
+-    'ary', # Moroccan Arabic 
+-    'arz', # Egyptian Arabic 
+-    'ajp', # South Levantine (Palestinian) Arabic (NOTE : It seems this was removed in the most recent versions of FLORES? Need to look into this....)
+-    'apc', # North Levantine (Syrian) Arabic
+-    'ars', # Najdi (Saudi) Arabic 
++DA_ISO_CODES = [
++    "ary",  # Moroccan Arabic
++    "arz",  # Egyptian Arabic
++    "ajp",  # South Levantine (Palestinian) Arabic
++    "apc",  # North Levantine (Syrian) Arabic
++    "ars",  # Najdi (Saudi) Arabic
+ ]
+ 
+-def get_lines(iso, script, split=SPLIT): 
+-    # Example: get_lines('arz', 'Arab')
++
++def _resolve_token() -> Optional[str]:
++    for key in ("HF_TOKEN", "HUGGINGFACE_HUB_TOKEN"):
++        tok = os.environ.get(key)
++        if tok and tok.strip():
++            return tok.strip()
++    return None
++
++
++def _get_lines_from_flores_plus(iso: str, script: str, split: str = SPLIT) -> List[str]:
++    """Load from parquet-native openlanguagedata/flores_plus (works on datasets 4.x)."""
++    flores_code = f"{iso}_{script}"
++    data = load_dataset(
++        "openlanguagedata/flores_plus",
++        flores_code,
++        split=split,
++        token=_resolve_token(),
++    )
++    text_col = "text" if "text" in data.column_names else "sentence"
++    return [str(datum[text_col]).strip() + "\n" for datum in data]
++
++
++def _get_lines_from_facebook_tarball(iso: str, script: str, split: str = SPLIT) -> List[str]:
++    """Download facebook/flores tarball directly (bypasses datasets 4.x script restriction)."""
++    flores_code = f"{iso}_{script}"
++    tar_path = hf_hub_download(
++        repo_id="facebook/flores",
++        filename="flores200_dataset.tar.gz",
++        repo_type="dataset",
++        token=_resolve_token(),
++    )
++    member_suffix = f"{split}/{flores_code}.{split}"
++    with tarfile.open(tar_path, "r:gz") as tf:
++        matches = [m for m in tf.getmembers() if m.name.endswith(member_suffix)]
++        if not matches:
++            raise FileNotFoundError(f"Could not locate {member_suffix} inside {tar_path}")
++        f = tf.extractfile(matches[0])
++        assert f is not None
++        return [line.decode("utf-8").strip() + "\n" for line in f.readlines()]
++
++
++def _get_lines_legacy(iso: str, script: str, split: str = SPLIT) -> List[str]:
+     flores_code = f"{iso}_{script}"
+     data = load_dataset(
+-        "facebook/flores", 
+-        flores_code, 
+-        split=split, 
+-        trust_remote_code=True
++        "facebook/flores",
++        flores_code,
++        split=split,
++        token=_resolve_token(),
++        trust_remote_code=True,
+     )
+-    lines = [datum['sentence'].strip() + '\n' for datum in data] 
+-    return lines 
++    return [str(datum["sentence"]).strip() + "\n" for datum in data]
++
+ 
+-def main(verbose=True, split=SPLIT):
+-    for iso in DA_ISO_CODES + ['arb', 'eng']: 
+-        # Retrieve data
++def get_lines(iso: str, script: str, split: str = SPLIT) -> List[str]:
++    assert split == "dev", "AMIYA compliance: only FLORES `dev` split is permitted!"
++    errors = []
++    for loader_name, loader in (
++        ("openlanguagedata/flores_plus", _get_lines_from_flores_plus),
++        ("facebook/flores tarball", _get_lines_from_facebook_tarball),
++        ("facebook/flores legacy", _get_lines_legacy),
++    ):
++        try:
++            return loader(iso, script, split=split)
++        except Exception as exc:
++            errors.append(f"{loader_name}: {exc}")
++    raise RuntimeError(
++        f"Failed to download FLORES {iso}_{script} ({split}). Errors:\n  - "
++        + "\n  - ".join(errors)
++    )
++
++
++def main(iso_codes: Optional[List[str]] = None, verbose: bool = True, split: str = SPLIT):
++    assert split == "dev", "AMIYA compliance: do NOT use devtest!"
++    codes = iso_codes or (DA_ISO_CODES + ["arb", "eng"])
++    out_dir = Path(f"bitexts/flores200_dataset/{split}")
++    out_dir.mkdir(parents=True, exist_ok=True)
++
++    for iso in codes:
+         script = "Latn" if iso == "eng" else "Arab"
+         flores_code = f"{iso}_{script}"
+-        lines = get_lines(iso, script, split=split)
+-        # Write file
+-        out_dir = f"bitexts/flores200_dataset/{split}"
+-        if not os.path.exists(out_dir):
+-            os.makedirs(out_dir)
+-        out_file = os.path.join(out_dir, f"{flores_code}.{split}")
+-        with open(out_file, 'w') as f:
+-            f.writelines(lines)
++        out_file = out_dir / f"{flores_code}.{split}"
++        try:
++            lines = get_lines(iso, script, split=split)
++        except Exception as exc:
++            if iso == "ajp":
++                print(f"[WARN] Skipping optional dialect {flores_code}: {exc}")
++                continue
++            raise
++        out_file.write_text("".join(lines), encoding="utf-8")
+         if verbose:
+-            print("Written", out_file)
+-    
++            print(f"Written {out_file} ({len(lines)} lines)")
++
+ 
+ if __name__ == "__main__":
+-    main()
+-    main(split="dev")
++    parser = argparse.ArgumentParser(description="Download FLORES dev split for AL-QASIDA")
++    parser.add_argument(
++        "--egy-only",
++        action="store_true",
++        help="Download only Egyptian Arabic (arz), MSA (arb), and English (eng)",
++    )
++    args = parser.parse_args()
++    selected = ["arz", "arb", "eng"] if args.egy_only else None
++    main(iso_codes=selected, split=SPLIT)
+diff --git a/eval/correct_scores.py b/eval/correct_scores.py
+index 1a52b03..1d33199 100644
+--- a/eval/correct_scores.py
++++ b/eval/correct_scores.py
+@@ -1,25 +1,39 @@
+ """
+-Script to redo some of the evaluations that we did wrong
+-(could be useful).
++Script to re-score AL-QASIDA evaluation outputs with echoed prompts stripped.
++Cleanly fixed so:
++  - `prep_feature_data` imports reliably from `../analysis` without ModuleNotFoundError
++  - ALDi, NADI, and fastText models are loaded lazily ONCE (shared across dialects)
++  - Works directly on `../llm_outputs/*/*_samples.csv` (and supports --outputs-dir, --cpu, --run-filter)
++  - Preserves and re-computes MT chrF / chrF++ / spBLEU alongside ADI2 / ALDi / NADI / LID
+ """
+ 
+-from evaluator import BaseEvaluator
++import argparse
++import glob
++import os
++import sys
++from pathlib import Path
++from typing import Dict, List, Optional, Tuple
+ 
+-import glob, os, sys, pdb 
+-import pickle as pkl 
+-import ast
+-
+-import numpy as np 
+-import pandas as pd 
++import numpy as np
++import pandas as pd
++import torch
+ from tqdm import tqdm
+ 
+-# Get the directory of the current script
++# Ensure both `al-qasida/` and `al-qasida/analysis/` are on sys.path
+ current_dir = os.path.dirname(os.path.abspath(__file__))
+-# Add the parent directory to the system path
+ parent_dir = os.path.abspath(os.path.join(current_dir, ".."))
+-sys.path.insert(0, parent_dir)
+-# Import the function from the file in the parent directory
+-
++analysis_dir = os.path.join(parent_dir, "analysis")
++for _p in (current_dir, parent_dir, analysis_dir):
++    if _p not in sys.path:
++        sys.path.insert(0, _p)
++
++from evaluator import (
++    BaseEvaluator,
++    _sentence_chrf_scores,
++    chrf_corpus_score,
++    chrfpp_corpus_score,
++    spbleu_corpus_score,
++)
+ from prep_feature_data import df2prompts, df2responses
+ 
+ DIALECTS = ["dza", "egy", "syr", "sau", "mar", "sdn", "pse", "kwt"]
+@@ -31,348 +45,226 @@ GENRE_MAP = {
+     "tweets/nadi2023": "TWEET",
+     "hehe": "Cohere",
+     "okapi": "Okapi",
+-    "sharegpt": "ShareGPT"
+-}
+-
+-PROMPT_CACHE = {
+-    "monolingual": {
+-        0: {dial: {} for dial in DIALECTS},
+-        5: {dial: {} for dial in DIALECTS}
+-    },
+-    "crosslingual": {
+-        0: {dial: {} for dial in DIALECTS},
+-        5: {dial: {} for dial in DIALECTS}
+-    }, 
++    "sharegpt": "ShareGPT",
+ }
+ 
+-# Need to redo the following:
+-# NADI, ALDi, and ADI2 scores (with prompt removed)
++_SHARED_MODELS: Dict[str, object] = {}
+ 
+ 
+ class ScoreCorrector(BaseEvaluator):
+-    def __init__(self, dialect, target_lang='ara'):
+-        self.aldi_model, self.aldi_tokenizer = self.load_aldi() 
+-        self.nadi_model, self.nadi_tokenizer = self.load_nadi()
+-        self.lid_model = self.load_lid() 
++    """Re-scores completions after stripping echoed prompts, sharing scoring models in memory."""
++
++    def __init__(self, dialect: str, target_lang: str = "ara", use_cpu: bool = False):
++        self.use_cpu = use_cpu or (not torch.cuda.is_available())
++        self.device = "cpu" if self.use_cpu else "cuda:0"
+         self.dialect = dialect
+         self.target_lang = target_lang
+-    
+-    def redo_eval(self, prompts, completions):
++
++        cache_key = self.device
++        if cache_key not in _SHARED_MODELS:
++            aldi_model, aldi_tok = self.load_aldi()
++            nadi_model, nadi_tok = self.load_nadi()
++            lid_model = self.load_lid()
++            _SHARED_MODELS[cache_key] = (aldi_model, aldi_tok, nadi_model, nadi_tok, lid_model)
++
++        (
++            self.aldi_model,
++            self.aldi_tokenizer,
++            self.nadi_model,
++            self.nadi_tokenizer,
++            self.lid_model,
++        ) = _SHARED_MODELS[cache_key]
++
++    def redo_eval(self, prompts: List[str], completions: List[str]):
+         all_scores = {
+-            "prob": [], 
++            "acc": [],
++            "prob": [],
+             "macro_prob": [],
+-            "dialectness": [], 
+-            "score": [], 
++            "dialectness": [],
++            "score": [],
+             "macro_score": [],
+-            "lid_acc": []
+         }
+-        prompts = [self.clean_text(p) for p in prompts]
+-        completions = [self.clean_text(c) for c in completions]
+-        for idx in tqdm(range(len(completions))): 
+-            prompt = prompts[idx]
+-            completion = completions[idx].replace(prompt, "").replace("  ", " ")
+-            # Check if output is in the right language 
++        clean_prompts = [self.extract_prompt_str(p) for p in prompts]
++        clean_completions = [self._clean_str(c) for c in completions]
++
++        for idx in tqdm(range(len(clean_completions))):
++            prompt = clean_prompts[idx] if idx < len(clean_prompts) else ""
++            completion = clean_completions[idx]
++            if prompt and completion.startswith(prompt):
++                completion = completion[len(prompt) :].strip()
++            elif prompt and prompt in completion:
++                completion = completion.replace(prompt, "").replace("  ", " ").strip()
++
+             lang_id = self.run_lid(completion) if completion else 0
+             if not lang_id or self.target_lang != "ara" or self.dialect == "msa":
+-                for key in all_scores:
+-                    all_scores[key].append(0.)
+-                continue 
+-            prob, macro_prob = self.run_nadi(completion, self.dialect)
+-            dialectness = self.run_aldi(completion) 
+-            score = prob * dialectness 
+-            macro_score = macro_prob * dialectness 
+-            # Collect scores
++                prob, macro_prob, dialectness, score, macro_score = 0.0, 0.0, 0.0, 0.0, 0.0
++            else:
++                prob, macro_prob = self.run_nadi(completion, self.dialect)
++                dialectness = self.run_aldi(completion)
++                score = prob * dialectness
++                macro_score = macro_prob * dialectness
++
++            all_scores["acc"].append(float(lang_id))
+             all_scores["prob"].append(prob)
+             all_scores["macro_prob"].append(macro_prob)
+-            all_scores["dialectness"].append(dialectness) 
+-            all_scores["score"].append(score) 
+-            all_scores["macro_score"].append(macro_score) 
+-            all_scores["lid_acc"].append(lang_id)
+-        # Collect averages 
++            all_scores["dialectness"].append(dialectness)
++            all_scores["score"].append(score)
++            all_scores["macro_score"].append(macro_score)
++
+         mean_score_dict = {
+-            key: [np.mean(all_scores[key])] for key in all_scores
++            key: [float(np.mean(all_scores[key])) if all_scores[key] else 0.0]
++            for key in all_scores
+         }
+-        return mean_score_dict, all_scores 
+-    
+-    def __call__(self, prompts, completions):
++        return mean_score_dict, all_scores
++
++    def __call__(self, prompts: List[str], completions: List[str]):
+         return self.redo_eval(prompts, completions)
+ 
+-ALL_SCORERS = {} 
+-for dialect in DIALECTS:
+-    ALL_SCORERS[dialect] = ScoreCorrector(dialect=dialect)
+-
+-
+-def get_csv_fns(model, task, genre, dialect, parent="../llm_outputs"):
+-    model_dir = f"{model}_{task}"
+-    dir_ = os.path.join(parent, model_dir) 
+-    if not os.path.exists(dir_):
+-        os.makedirs(dir_)
+-    _2letters = "MT" if task.lower() == "mt" else "ID"
+-    fn_temp = f"Dialect{_2letters}_{genre}_{dialect}_" + "{}.csv"
+-    sample_fn = fn_temp.format("samples")
+-    metric_fn = fn_temp.format("metrics")
+-    # Return sample_fn, then metric_fn 
+-    return os.path.join(dir_, sample_fn), os.path.join(dir_, metric_fn)
+-
+-def csv_fn2info(fn): 
+-    csv = os.path.split(fn)[-1]
+-    task_genre_dialect_coda = os.path.split(csv)[-1].split('_')
+-    assert len(task_genre_dialect_coda) == 4, f"File {csv} bad format"
+-    assert task_genre_dialect_coda[-1] == 'samples.csv'
+-    rough_task = task_genre_dialect_coda[0]
+-    genre = task_genre_dialect_coda[1]
+-    dialect = task_genre_dialect_coda[2]
+-
+-    # get nshot
+-    dir_ = os.path.split(fn)[0] 
+-    small_dir = os.path.split(dir_)[-1]
+-    nshot = 5 if dir_.endswith("5-shot") else 0 
+-    model = '_'.join(small_dir.split('_')[:-1])
+-    task = small_dir.split('_')[-1].split('-')[0]
+-    
+-    return model, task, genre, dialect, nshot 
+-
+-def pkl_fn2info(fn):
+-    """
+-    Params:
+-        - fn (str)
+-    Returns:
+-        - task (str)
+-        - model (str)
+-    """
+-    items = fn.split("_") 
+-    task = items[0] 
+-    assert task.endswith("lingual") or task == "mt"
+-    model = items[1] 
+-    assert model in ["acegpt", "llama", "silma", "llama-base"]
+-    assert items[2].endswith(".pkl") and len(items) == 3
+-    return task, model 
+-
+-# def df2prompts(df, nshot, shot_delim='\n\n'):
+-#     """
+-#     Copied from ../prep_feature_data
+-#     """
+-#     raw_prompts = [
+-#         ast.literal_eval(
+-#             clean_bytes(
+-#                 rawturn
+-#                 #.replace(
+-#                 #     '"', "````"
+-#                 # ).replace(
+-#                 #     "'", '"'
+-#                 # ).replace(
+-#                 #     "````", "'"
+-#                 # )
+-#             )
+-#         )[-1]['content'][0]['text'] for rawturn in df['_raw_turns']
+-#     ]
+-#     prompts = [] 
+-#     for raw_prompt in raw_prompts:
+-#         assert raw_prompt.count(shot_delim) == nshot \
+-#             or raw_prompt.count(shot_delim) == 0
+-#         prompt = raw_prompt.split(shot_delim)[-1]
+-#         prompts.append(prompt)
+-#     assert len(prompts) == len(raw_prompts)
+-#     return prompts
+-
+-# def df2responses(df):
+-#     """
+-#     Copied from ../prep_feature_data
+-#     """
+-#     return [
+-#         ast.literal_eval(generation)[0] for generation in df['generations']
+-#     ]
+-
+-def get_csv_prompts_completions(df, nshot, task="monolingual"):
+-    if task == "monolingual":
+-        prompts = df2prompts(df, nshot) 
+-    elif task == "crosslingual":
+-        if nshot:
+-            prompts = df2prompts(df, nshot, shot_delim="1" * 100)
++
++def parse_sample_csv_meta(fn: str) -> Tuple[str, str, str, str, int]:
++    """Parse `<outputs>/<run>_<task>/Dialect{ID|MT}_<GENRE>_<dialect>_samples.csv`."""
++    csv_name = os.path.basename(fn)
++    parts = csv_name.split("_")
++    if len(parts) < 4 or parts[-1] != "samples.csv":
++        raise ValueError(f"Unexpected samples CSV filename format: {csv_name}")
++    genre = parts[1]
++    dialect = "_".join(parts[2:-1])
++
++    dir_name = os.path.basename(os.path.dirname(fn))
++    nshot = 5 if dir_name.endswith("5-shot") else 0
++    dir_tokens = dir_name.split("_")
++    task = dir_tokens[-1].split("-")[0]
++    model = "_".join(dir_tokens[:-1])
++    return model, task, genre, dialect, nshot
++
++
++def get_csv_prompts_completions(df: pd.DataFrame, nshot: int, task: str = "monolingual"):
++    if "prompts" in df.columns:
++        prompts = ["" if pd.isna(p) else str(p) for p in df["prompts"].tolist()]
++    elif "_raw_turns" in df.columns:
++        if task == "monolingual":
++            prompts = list(df2prompts(df, nshot))
++        elif task == "crosslingual":
++            delim = "1" * 100 if nshot else "0" * 100
++            prompts = list(df2prompts(df, nshot, shot_delim=delim))
+         else:
+-            prompts = df2prompts(df, nshot, shot_delim="0" * 100)
+-    elif task == "mt":
+-        prompts = df2prompts(df, nshot, shot_delim="0" * 100)
+-    else:
+-        raise NotImplementedError(f"{task} must be *lingual or mt")
+-    completions = df2responses(df)
+-    return prompts, completions 
+-
+-def rerun_csv_eval(
+-        completion_dir="../reports_from_sebastian",
+-        task="monolingual",
+-        just_cache=False
+-    ):
+-    """
+-    CSV columns: 
+-        estimator,generations,finish_reasons,turns,acc,line_acc,
+-        en_word%,out_of_range_word%,has_word_codeswitch,prob,
+-        line_prob,macro_prob,line_macro_prob,dialectness,
+-        line_dialectness,score,macro_score,prob_Algerian_Arabic,
+-        prob_Bahrani_Arabic,prob_Egyptian_Arabic,prob_Iraqi_Arabic,
+-        prob_Jordanian_Arabic,prob_Kuwaiti_Arabic,
+-        prob_Lebanese_Arabic,prob_Libyan_Arabic,prob_Moroccan_Arabic,
+-        prob_Omani_Arabic,prob_Palestinian_Arabic,prob_Qatari_Arabic,
+-        prob_Saudi_Arabic,prob_Sudanese_Arabic,prob_Syrian_Arabic,
+-        prob_Tunisian_Arabic,prob_Emirati_Arabic,prob_Yemeni_Arabic,
+-        tokens,line_preds,line_preds_list,en_words,
+-        out_of_range_words,out_of_range_blocks,too_few_tokens,
+-        _raw_turns,_1,from_cache,documents,has_line_codeswitch,
+-        language,source,desired_output_language,
+-        desired_output_dialect,error,error_traceback,completion,
+-        chat_preamble
+-    Columns actually needed:
+-        acc, prob, macro_prob, dialectness, score, macro_score,
+-        _raw_turns, desired_output_dialect
+-    """
+-    print(f"Beginning rescoring for {task} CSVs... " + "~" * 40, flush=True)
+-
+-    glob_str = os.path.join(completion_dir, f"*_{task}*/*samples*csv") 
+-    filenames = glob.glob(glob_str) 
+-    assert filenames 
+-
+-    needed_columns = [
+-        "acc", "prob", "macro_prob", "dialectness", "score", 
+-        "macro_score", "_raw_turns", "desired_output_dialect", "generations"
+-    ]
+-    if task == "monolingual":
+-        pass # no action needed
+-    elif task == "crosslingual":
+-        needed_columns += ["_3", "_4", "_5"]
++            prompts = list(df2prompts(df, nshot, shot_delim="0" * 100))
+     else:
+-        raise NotImplementedError("Only supports mono- and crosslingual")
+-
+-    prompt_cache = PROMPT_CACHE.copy() 
+-
+-    for fn in filenames: 
+-        # Each of these a CSV 
+-        df = pd.read_csv(fn) 
+-        df = df[needed_columns] # filter 
+-
+-        model, task, genre, dialect, nshot = csv_fn2info(fn) 
+-         
+-        prompts, completions = get_csv_prompts_completions(df, nshot, task)
+-        # Save prompts
+-        prompt_cache[task][nshot][dialect][genre] = {
+-            "prompts": prompts,
+-            "df": df
+-        }
+-        if just_cache:
+-            continue 
+-
+-        scorer = ALL_SCORERS[dialect] 
+-        mean_score_dict, all_scores = scorer(prompts, completions) 
+-        
+-        # Keys: prob, macro_prob, dialectness, score, macro_score, lid_acc
+-        df["acc"] = all_scores["lid_acc"]
+-        for col in needed_columns[1:6]:
+-            df[col] = all_scores[col] 
+-        
+-        # Now make metrics df 
+-        metric_df = pd.DataFrame(mean_score_dict) 
+-
+-        # And make out file paths 
+-        out_fn = fn.replace("reports_from_sebastian", "llm_outputs")
+-        out_metric_fn = out_fn.replace("samples.csv", "metrics.csv")
+-
+-        df.to_csv(out_fn, index=False)
++        prompts = [""] * len(df)
++
++    completions = list(df2responses(df))
++    return prompts, completions
++
++
++def rescore_outputs_dir(
++    outputs_dir: str = "../llm_outputs",
++    run_filter: Optional[str] = None,
++    dialects: Optional[List[str]] = None,
++    use_cpu: bool = False,
++) -> int:
++    """Re-score every `*_samples.csv` under `outputs_dir` and update sibling `*_metrics.csv`."""
++    pattern = os.path.join(outputs_dir, "*", "*_samples.csv")
++    filenames = sorted(glob.glob(pattern))
++    if run_filter:
++        filenames = [
++            f for f in filenames if run_filter in os.path.basename(os.path.dirname(f))
++        ]
++
++    if not filenames:
++        print(
++            f"[INFO] No '*_samples.csv' files found under '{outputs_dir}'"
++            + (f" matching '{run_filter}'" if run_filter else "")
++            + ". Nothing to re-score.",
++            flush=True,
++        )
++        return 0
++
++    rescored = 0
++    for fn in filenames:
++        model, task, genre, dialect_tag, nshot = parse_sample_csv_meta(fn)
++        target_dialect = dialect_tag.split("-")[-1] if "-" in dialect_tag else dialect_tag
++        target_lang = "eng" if target_dialect == "eng" else "ara"
++
++        if dialects and dialect_tag not in dialects and target_dialect not in dialects:
++            continue
++
++        print(
++            f"[RESCORE] {os.path.basename(os.path.dirname(fn))} / {os.path.basename(fn)} "
++            f"(target={target_dialect}, lang={target_lang})",
++            flush=True,
++        )
++        df = pd.read_csv(fn)
++        prompts, completions = get_csv_prompts_completions(df, nshot=nshot, task=task)
++
++        scorer = ScoreCorrector(
++            dialect=target_dialect, target_lang=target_lang, use_cpu=use_cpu
++        )
++        mean_score_dict, all_scores = scorer(prompts, completions)
++
++        for col in ("acc", "prob", "macro_prob", "dialectness", "score", "macro_score"):
++            df[col] = all_scores[col]
++
++        # Re-compute MT metrics when reference translations exist
++        if task.lower() == "mt" and "refs" in df.columns:
++            refs = ["" if pd.isna(r) else str(r) for r in df["refs"].tolist()]
++            spb = spbleu_corpus_score(labels=refs, generations=completions)
++            chrf = chrf_corpus_score(labels=refs, generations=completions)
++            chrfpp = chrfpp_corpus_score(labels=refs, generations=completions)
++            for k, v in {**spb, **chrf, **chrfpp}.items():
++                mean_score_dict[k] = [float(v) if v is not None else float("nan")]
++            s_chrf, s_chrfpp = _sentence_chrf_scores(labels=refs, generations=completions)
++            df["chrf"] = s_chrf
++            df["chrf++"] = s_chrfpp
++
++        metric_df = pd.DataFrame(mean_score_dict)
++        out_metric_fn = fn.replace("_samples.csv", "_metrics.csv")
++
++        df.to_csv(fn, index=False)
+         metric_df.to_csv(out_metric_fn, index=False)
+-        print(out_fn)
+-        print(out_metric_fn)
+-    
+-    return prompt_cache
+-
+-def rerun_pkl_eval(
+-        completion_dir="../reports_from_me/pkls", 
+-        task="monolingual",
+-        prompt_cache={}
+-    ):
+-    """
+-    In pkl filename:
+-        - task 
+-        - model
+-    
+-    pkl data maps:
+-        genre -> dialect -> [response, response, response, ...]
+-    """
+-    print(
+-        f"Beginning rescoring for {task} pickles... " + "~" * 40, flush=True
+-    )
++        print(f"  -> updated {fn}", flush=True)
++        print(f"  -> updated {out_metric_fn}", flush=True)
++        rescored += 1
+ 
+-    glob_str = os.path.join(completion_dir, f"{task}*_completions.pkl") 
+-    filenames = glob.glob(glob_str)
+-    assert filenames 
+-
+-    for fn in filenames: 
+-        # Each of these a pkl file 
+-        with open(fn, 'rb') as f:
+-            data = pkl.load(f) 
+-
+-        task, model = pkl_fn2info(os.path.split(fn)[-1]) 
+-
+-        for pkl_genre in data: 
+-            for dialect in DIALECTS:  
+-                genre = GENRE_MAP[pkl_genre]
+-
+-                if dialect not in data[pkl_genre]:
+-                    continue 
+-
+-                scorer = ALL_SCORERS[dialect] 
+-                completions = data[pkl_genre][dialect] 
+-                prompts = prompt_cache[task][0][dialect][genre]["prompts"]  
+-                old_df = prompt_cache[task][0][dialect][genre]["df"]
+-        
+-                mean_score_dict, all_scores = scorer(prompts, completions) 
+-        
+-                # Keys: prob, macro_prob, dialectness, score, macro_score, lid_acc
+-                df_dict = {}
+-                df_dict["acc"] = all_scores["lid_acc"]
+-                for col in [
+-                    "prob", "macro_prob", "dialectness", "score", "macro_score"
+-                ]:
+-                    df_dict[col] = all_scores[col] 
+-        
+-                # Now make metrics df 
+-                mean_score_dict = {
+-                    key: [np.mean(df_dict[key])] for key in df_dict
+-                }
+-
+-                df_dict["prompts"] = prompts 
+-                if task == "crosslingual":
+-                    for position_key in ["_3", "_4", "_5"]: # ADDED 11/22
+-                        df_dict[position_key] = old_df[position_key].values 
+-                df_dict["generations"] = completions 
+-                df = pd.DataFrame(df_dict)
+-                metric_df = pd.DataFrame(mean_score_dict)
+-
+-                # And make out file paths 
+-                out_sample_fn, out_metric_fn = get_csv_fns(
+-                    model, task, genre, dialect
+-                )
+-                # out_fn = fn.replace("reports_from_sebastian", "llm_outputs")
+-                # out_metric_fn = out_fn.replace("samples.csv", "metrics.csv")
+-
+-                df.to_csv(out_sample_fn, index=False)
+-                metric_df.to_csv(out_metric_fn, index=False)
+-                print(out_sample_fn)
+-                print(out_metric_fn)
++    print(f"[DONE] Re-scored {rescored} sample file(s).", flush=True)
++    return rescored
+ 
+ 
+ def main():
+-    print("Beginning... " + "~" * 40, flush=True)
+-    mono_prompt_cache = rerun_csv_eval(just_cache=True) # FIXME 
+-    cross_prompt_cache = rerun_csv_eval(task="crosslingual", just_cache=True)
+-    rerun_pkl_eval(prompt_cache=mono_prompt_cache)
+-    rerun_pkl_eval(task="crosslingual", prompt_cache=cross_prompt_cache)
+-
+-    print("done")
+-
+-
+-if __name__ == "__main__": 
+-
+-    main() 
+-
+-
++    parser = argparse.ArgumentParser(
++        description="Re-score AL-QASIDA evaluation samples with prompt stripping."
++    )
++    parser.add_argument(
++        "--outputs-dir",
++        type=str,
++        default=os.path.join(parent_dir, "llm_outputs"),
++        help="Directory containing `<run>_<task>/*_samples.csv` folders",
++    )
++    parser.add_argument(
++        "--run-filter",
++        type=str,
++        default=None,
++        help="Optional substring filter on output folder names (e.g. 'nilechat' or 'tiny-test')",
++    )
++    parser.add_argument(
++        "--dialects",
++        nargs="+",
++        default=None,
++        help="Optional dialect filter (e.g. egy egy-eng)",
++    )
++    parser.add_argument(
++        "--cpu",
++        action="store_true",
++        help="Force CPU execution for ALDi and NADI scorers",
++    )
++    args = parser.parse_args()
+ 
++    rescore_outputs_dir(
++        outputs_dir=args.outputs_dir,
++        run_filter=args.run_filter,
++        dialects=args.dialects,
++        use_cpu=args.cpu,
++    )
+ 
+ 
++if __name__ == "__main__":
++    main()
+diff --git a/eval/data_organizers.py b/eval/data_organizers.py
+index f9d7b12..9bf2282 100644
+--- a/eval/data_organizers.py
++++ b/eval/data_organizers.py
+@@ -40,11 +40,19 @@ TASK2SUBDIRS = {
+ }
+ 
+ class InDataOrganizer():
+-    def __init__(self, data_dir, task="monolingual", test=False):
++    def __init__(self, data_dir, task="monolingual", test=False, max_samples=None):
+         self.parent_dir = data_dir 
+         self.subdirs = TASK2SUBDIRS[task]
+         self.task = task 
+         self.test = test
++        self.max_samples = max_samples
++
++    def _slice_df(self, df):
++        if self.max_samples is not None:
++            return df.head(self.max_samples)
++        if self.test:
++            return df.head(5)
++        return df
+ 
+     def get_prompts(self, csv_path):
+         try:
+@@ -52,15 +60,13 @@ class InDataOrganizer():
+         except:
+             print("Could not process", csv_path, "!!!!")
+             raise
+-        if self.test:
+-            df = df.head(5)
+-        return [p for p in df['prompt']] 
++        df = self._slice_df(df)
++        return ["" if pd.isna(p) else str(p) for p in df['prompt']] 
+     
+     def get_refs(self, csv_path):
+         df = pd.read_csv(csv_path) 
+-        if self.test:
+-            df = df.head(5)
+-        return [c for c in df['completion']] 
++        df = self._slice_df(df)
++        return ["" if pd.isna(c) else str(c) for c in df['completion']] 
+     
+     def get_dialect(self, csv_path): 
+         assert csv_path.endswith(".csv"), f"Wrong CSV name: {csv_path}"
+@@ -74,7 +80,7 @@ class InDataOrganizer():
+         # Get organized 
+         organization = {subdir: {} for subdir in self.subdirs} 
+         for subdir in self.subdirs: 
+-            csv_fns = glob.glob(os.path.join(self.parent_dir, subdir, '*.csv'))
++            csv_fns = sorted(glob.glob(os.path.join(self.parent_dir, subdir, '*.csv')))
+             for csv_fn in csv_fns: 
+                 dialect = self.get_dialect(csv_fn)
+                 csv_prompts = get_texts_fcn(csv_fn)
+@@ -82,16 +88,18 @@ class InDataOrganizer():
+         return organization
+ 
+ class OutDataOrganizer():
+-    def __init__(self, data_dict, llm, task, reports_dir):
++    def __init__(self, data_dict, llm, task, reports_dir, samples_dict=None):
+         # data_dict maps genre -> dialect -> metric -> mean score
++        # samples_dict (optional) maps genre -> dialect -> list[dict] per-sample records
+         self.data_dict = data_dict  
+         self.llm = llm 
+         self.task = task 
+         self.reports_dir = reports_dir 
++        self.samples_dict = samples_dict or {}
+         # We want an organization like this:
+-        # - llm and task in dir name (e.g. command_r_monolingual)
++        # - llm and task in dir name (e.g. nilechat_monolingual)
+         # - genre and dialect in filename 
+-        #       (e.g. DialectID_BTEC_dza_metrics.csv)
++        #       (e.g. DialectID_HABIBI_egy_metrics.csv / DialectID_HABIBI_egy_samples.csv)
+         # - metrics are column names in single-row csv 
+     
+     def organize_data(self): 
+@@ -108,6 +116,8 @@ class OutDataOrganizer():
+                 csv_data = {
+                     metric: [
+                         float(self.data_dict[genre][dialect][metric])
++                        if self.data_dict[genre][dialect][metric] is not None
++                        else float("nan")
+                     ] for metric in self.data_dict[genre][dialect]
+                 }
+                 csv_df = pd.DataFrame(csv_data)
+@@ -115,6 +125,14 @@ class OutDataOrganizer():
+                 csv_df.to_csv(out_path, index=False)
+                 print(out_path, "written")
+ 
++                if genre in self.samples_dict and dialect in self.samples_dict[genre]:
++                    sample_records = self.samples_dict[genre][dialect]
++                    if sample_records:
++                        sample_file = f"Dialect{id_2letters}_{genre_str}_{dialect}_samples.csv"
++                        sample_path = os.path.join(out_dir, sample_file)
++                        pd.DataFrame(sample_records).to_csv(sample_path, index=False)
++                        print(sample_path, "written")
++
+ if __name__  == "__main__":
+ 
+     parser = argparse.ArgumentParser() 
+diff --git a/eval/evaluator.py b/eval/evaluator.py
+index 9846cb7..f392a75 100644
+--- a/eval/evaluator.py
++++ b/eval/evaluator.py
+@@ -1,74 +1,226 @@
+ """
+ This is the primary file to run the AL-QASIDA evaluation.
+-See README for example commands.
++Cleanly patched for AMIYA Shared Task (VarDial 2027, Egyptian Arabic `egy`):
++  - Registers `nilechat` (UBC-NLP/NileChat-3B) and `tiny-test` (CPU smoke test)
++  - Native bfloat16, single-GPU cuda:0, batched generation (batch_size=32 on CUDA), --cpu mode
++  - Qwen2 chat template support for NileChat-3B and safe chat-message list handling in clean_text()
++  - All 4 Egyptian MT directions (egy-eng, egy-msa, eng-egy, msa-egy)
++  - Controlled ablation flags: --max-samples, --system-prompt-file, --lora-adapter, --run-name, --seed
++  - Explicit gc + CUDA cache cleanup between splits and per-sample CSV exports for error analysis
+ """
+ 
+-import numpy as np
+-import pandas as pd 
+-import torch
+-from tqdm import tqdm 
+-from transformers import(
+-    AutoTokenizer, 
+-    AutoModelForCausalLM, 
+-    AutoModelForSequenceClassification,
+-    pipeline 
+-) 
++import argparse
++import gc
++import glob
++import json
++import os
++import pickle as pkl
++import random
++from pathlib import Path
++from typing import Any, Dict, List, Optional, Tuple
+ 
+ import fasttext
++import numpy as np
++import pandas as pd
++import torch
++import transformers
+ from huggingface_hub import hf_hub_download
+ from sacrebleu.metrics import BLEU, CHRF
++from tqdm import tqdm
++from transformers import (
++    AutoModelForCausalLM,
++    AutoModelForSequenceClassification,
++    AutoTokenizer,
++    pipeline,
++)
+ 
+-import os, glob, argparse, json
+-import pickle as pkl 
+-import pdb  
+-from typing import List
++try:
++    from tokens import HF_TOKEN as _FILE_HF_TOKEN
++except Exception:
++    _FILE_HF_TOKEN = ""
+ 
+-from tokens import HF_TOKEN
+-import jais 
++import jais
+ from data_organizers import InDataOrganizer, OutDataOrganizer
+ from maps import (
+-    DIALECTS, 
+-    COUNTRY2DIALECT, 
+-    DIALECT2COUNTRY, 
+-    COUNTRY2MACRO_DIALECT, 
+-    MICROLANGUAGE_MAP, 
+-    TASK2DIALECTS
++    COUNTRY2DIALECT,
++    COUNTRY2MACRO_DIALECT,
++    DIALECT2COUNTRY,
++    DIALECTS,
++    EGY_MT_DIRECTIONS,
++    MICROLANGUAGE_MAP,
++    TASK2DIALECTS,
+ )
+ 
+-SUPPORTED_MODELS = ["jais", "acegpt", "silma", "llama", "llama-base"]
++SUPPORTED_MODELS = [
++    "jais",
++    "acegpt",
++    "silma",
++    "llama",
++    "llama-base",
++    "nilechat",
++    "tiny-test",
++]
+ MOD2HF_NAME = {
+     "jais": "core42/jais-13b",
+     "silma": "silma-ai/SILMA-9B-Instruct-v1.0",
+     "acegpt": "FreedomIntelligence/AceGPT-7B-chat",
+     "llama": "meta-llama/Meta-Llama-3.1-8B-Instruct",
+-    "llama-base": "meta-llama/Meta-Llama-3.1-8B", 
+-    "aldi": "AMR-KELEG/Sentence-ALDi", 
++    "llama-base": "meta-llama/Meta-Llama-3.1-8B",
++    "nilechat": "UBC-NLP/NileChat-3B",
++    "tiny-test": "trl-internal-testing/tiny-Qwen2ForCausalLM-2.5",
++    "aldi": "AMR-KELEG/Sentence-ALDi",
+     "nadi": "AMR-KELEG/NADI2024-baseline",
+-} 
++}
+ TASK2ABBREV = {
+     "monolingual": "mono",
+     "crosslingual": "xling",
+-    "mt": "bi"
++    "mt": "bi",
+ }
+ NSHOT2JSON = {
+-    5: "5shot_prefixes.json"
++    5: "5shot_prefixes.json",
+ }
+ TASK2NSHOT_SUFFIX = {
+-    "monolingual": "\nA: "
++    "monolingual": "\nA: ",
+ }
++DEFAULT_QWEN2_CHAT_TEMPLATE = (
++    "{%- for message in messages -%}"
++    "<|im_start|>{{ message['role'] }}\n{{ message['content'] }}<|im_end|>\n"
++    "{%- endfor -%}"
++    "{%- if add_generation_prompt -%}<|im_start|>assistant\n{%- endif -%}"
++)
++
+ GENERATION_LIMIT = 128
+-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
++DEVICE = "cuda:0" if torch.cuda.is_available() else "cpu"
++
++# Ensure all 4 Egyptian MT directions are always registered in TASK2DIALECTS["mt"]
++for _egy_dir in EGY_MT_DIRECTIONS:
++    if _egy_dir not in TASK2DIALECTS["mt"]:
++        TASK2DIALECTS["mt"].append(_egy_dir)
++
++_FASTTEXT_MODEL_PATH: Optional[str] = None
++
++
++def resolve_hf_token() -> Optional[str]:
++    """Return a valid HF token from tokens.py or environment, or None if unset."""
++    placeholder = "<insert your token here>"
++    for candidate in (
++        os.environ.get("HF_TOKEN"),
++        os.environ.get("HUGGINGFACE_HUB_TOKEN"),
++        _FILE_HF_TOKEN,
++    ):
++        if candidate and candidate.strip() and placeholder not in candidate:
++            return candidate.strip()
++    return None
++
++
++def set_global_seed(seed: int = 42) -> None:
++    """Fix RNG seeds across Python, NumPy, and PyTorch for reproducible runs."""
++    os.environ["PYTHONHASHSEED"] = str(seed)
++    random.seed(seed)
++    np.random.seed(seed)
++    torch.manual_seed(seed)
++    if torch.cuda.is_available():
++        torch.cuda.manual_seed_all(seed)
++        torch.backends.cuda.matmul.allow_tf32 = True
++        torch.backends.cudnn.allow_tf32 = True
++
++
++def get_fasttext_model_path() -> str:
++    """Lazily download/cache the official fastText LID model on first use."""
++    global _FASTTEXT_MODEL_PATH
++    if _FASTTEXT_MODEL_PATH is None:
++        _FASTTEXT_MODEL_PATH = hf_hub_download(
++            repo_id="facebook/fasttext-language-identification",
++            filename="model.bin",
++            token=resolve_hf_token(),
++        )
++        print(f"fastText model stored in {_FASTTEXT_MODEL_PATH}", flush=True)
++    return _FASTTEXT_MODEL_PATH
++
++
++def _patch_fasttext_numpy2() -> None:
++    """Guard fastText predict() against NumPy 2.x np.array(probs, copy=False) error."""
++    try:
++        from fasttext.FastText import _FastText
++    except Exception:
++        return
++    if getattr(_FastText, "_amiya_np2_patched", False):
++        return
++    orig_predict = _FastText.predict
++
++    def _safe_predict(self, text, k=1, threshold=0.0, on_unicode_error="strict"):
++        try:
++            return orig_predict(self, text, k=k, threshold=threshold, on_unicode_error=on_unicode_error)
++        except ValueError as exc:
++            if "copy" not in str(exc).lower():
++                raise
++            # Fallback using raw C++ binding directly with np.asarray
++            if isinstance(text, list):
++                labels_all, probs_all = [], []
++                for t in text:
++                    pairs = self.f.predict(t, k, threshold, on_unicode_error)
++                    labels_all.append([p[1] for p in pairs])
++                    probs_all.append(np.asarray([p[0] for p in pairs], dtype=np.float64))
++                return labels_all, probs_all
++            pairs = self.f.predict(text, k, threshold, on_unicode_error)
++            labels = tuple(p[1] for p in pairs)
++            probs = np.asarray([p[0] for p in pairs], dtype=np.float64)
++            return labels, probs
++
++    _FastText.predict = _safe_predict
++    _FastText._amiya_np2_patched = True
++
++
++def _dtype_load_kwargs(dtype: torch.dtype) -> Dict[str, Any]:
++    """Use native `dtype=` on transformers >=4.56 and `torch_dtype=` on older versions."""
++    parts = [int(p) for p in transformers.__version__.split(".")[:2] if p.isdigit()]
++    major_minor = tuple(parts) if len(parts) == 2 else (4, 0)
++    if major_minor >= (4, 56):
++        return {"dtype": dtype}
++    return {"torch_dtype": dtype}
++
++
++def load_system_prompt_spec(
++    prompt_file: Optional[str], task: str, dialect: str
++) -> Tuple[str, List[Dict[str, str]]]:
++    """Load plain-text (.txt) or task-aware structured (.json) prompt templates."""
++    if not prompt_file:
++        return "", []
++    path = Path(prompt_file)
++    if not path.exists():
++        raise FileNotFoundError(f"System prompt file not found: {path}")
++
++    if path.suffix.lower() == ".json":
++        spec = json.loads(path.read_text(encoding="utf-8"))
++        system_prompt = spec.get("system_prompt", "")
++        few_shot = spec.get("few_shot_examples", [])
++        overrides = spec.get("task_overrides", {})
++
++        override_key = None
++        if task == "mt":
++            if dialect.endswith("-egy") and "mt_to_egy" in overrides:
++                override_key = "mt_to_egy"
++            elif dialect.endswith("-eng") and "mt_from_egy_to_eng" in overrides:
++                override_key = "mt_from_egy_to_eng"
++            elif dialect.endswith("-msa") and "mt_from_egy_to_msa" in overrides:
++                override_key = "mt_from_egy_to_msa"
++        elif task in overrides:
++            override_key = task
++
++        if override_key:
++            ov = overrides[override_key]
++            system_prompt = ov.get("system_prompt", system_prompt)
++            few_shot = ov.get("few_shot_examples", few_shot)
++        return system_prompt.strip(), list(few_shot)
++
++    return path.read_text(encoding="utf-8").strip(), []
+ 
+-fT_model_path = hf_hub_download(
+-    repo_id="facebook/fasttext-language-identification", 
+-    filename="model.bin"
+-)
+-print(f"fastText model stored in {fT_model_path}")
+ 
+ def _sacre_bleu_score(labels, generations, scorer):
+     hyps, refs = [], [[]]
+     for l, g in zip(labels, generations):
+-        l, g = l.strip(), g.strip()
++        l = "" if l is None else str(l).strip()
++        g = "" if g is None else str(g).strip()
+         refs[0].append(l)
+         hyps.append(g)
+ 
+@@ -76,497 +228,796 @@ def _sacre_bleu_score(labels, generations, scorer):
+         return None
+     return scorer.corpus_score(hyps, refs)
+ 
++
+ def spbleu_corpus_score(labels: List[str], generations: List[str]):
+     """SentencePiece BLEU score, as implemented in sacrebleu."""
+     spbleu = BLEU(tokenize="flores200")
+     result = _sacre_bleu_score(labels, generations, spbleu)
+     return {"SpBLEU_corpus_score": result.score / 100 if result else None}
+ 
++
+ def chrf_corpus_score(labels: List[str], generations: List[str]):
+     """chrF2 score, as implemented in sacrebleu."""
+     chrf = CHRF()
+     result = _sacre_bleu_score(labels, generations, chrf)
+     return {"ChrF_corpus_score": result.score / 100 if result else None}
+ 
+-class BaseEvaluator():
+-    def __init__(self, llm_type, dialect, target_lang='ara', config=None):
+-        self.llm_type = llm_type 
+-        self.config = config 
+-        if self.config:
+-            self.hf_model_id = self.config['hf_name']
++
++def chrfpp_corpus_score(labels: List[str], generations: List[str]):
++    """chrF++ (word_order=2) score, as implemented in sacrebleu."""
++    chrfpp = CHRF(word_order=2)
++    result = _sacre_bleu_score(labels, generations, chrfpp)
++    return {"ChrF++_corpus_score": result.score / 100 if result else None}
++
++
++def _sentence_chrf_scores(labels: List[str], generations: List[str]) -> Tuple[List[float], List[float]]:
++    chrf = CHRF()
++    chrfpp = CHRF(word_order=2)
++    s_chrf, s_chrfpp = [], []
++    for l, g in zip(labels, generations):
++        l_str = "" if l is None else str(l).strip()
++        g_str = "" if g is None else str(g).strip()
++        s_chrf.append(chrf.sentence_score(g_str, [l_str]).score / 100.0 if l_str else 0.0)
++        s_chrfpp.append(chrfpp.sentence_score(g_str, [l_str]).score / 100.0 if l_str else 0.0)
++    return s_chrf, s_chrfpp
++
++
++class BaseEvaluator:
++    def __init__(
++        self,
++        llm_type: str,
++        dialect: str,
++        target_lang: str = "ara",
++        config: Optional[dict] = None,
++        use_cpu: bool = False,
++        batch_size: Optional[int] = None,
++        lora_adapter: Optional[str] = None,
++        model_id_override: Optional[str] = None,
++        max_new_tokens: int = GENERATION_LIMIT,
++    ):
++        self.llm_type = llm_type
++        self.config = config
++        self.use_cpu = use_cpu or (not torch.cuda.is_available())
++        self.device = "cpu" if self.use_cpu else "cuda:0"
++        self.batch_size = batch_size if batch_size is not None else (2 if self.use_cpu else 32)
++        self.lora_adapter = lora_adapter
++        self.max_new_tokens = max_new_tokens
++        self.last_sample_records: List[Dict[str, Any]] = []
++
++        if model_id_override:
++            self.hf_model_id = model_id_override
++        elif self.config:
++            self.hf_model_id = self.config["hf_name"]
+         else:
+             self.hf_model_id = MOD2HF_NAME[self.llm_type]
++
++        if self.use_cpu:
++            self.model_dtype = torch.float32
++        elif torch.cuda.is_bf16_supported():
++            self.model_dtype = torch.bfloat16
++        else:
++            self.model_dtype = torch.float16
++
+         self.llm, self.llm_tokenizer = self.llm_type2llm(llm_type)
+         self.run_llm = self.get_run_llm(llm_type)
+-        self.aldi_model, self.aldi_tokenizer = self.load_aldi() 
++        self.aldi_model, self.aldi_tokenizer = self.load_aldi()
+         self.nadi_model, self.nadi_tokenizer = self.load_nadi()
+-        self.lid_model = self.load_lid() 
++        self.lid_model = self.load_lid()
+         self.dialect = dialect
+-        self.target_lang = target_lang  
+-    
+-    def llm_type2llm(self, llm_type): 
+-        load_type = llm_type + ''
++        self.target_lang = target_lang
++
++    def llm_type2llm(self, llm_type: str):
++        load_type = llm_type
+         if self.config:
+             mapping = {
+-                "non-pipeline": "jais", 
+-                "gated-pipeline": "llama", 
+-                "ungated-pipeline": "silma"
++                "non-pipeline": "jais",
++                "gated-pipeline": "llama",
++                "ungated-pipeline": "silma",
+             }
+             load_type = mapping[self.config["load_model_type"]]
+-        elif load_type == "jais":
+-            return self.load_non_pipeline() 
+-        elif load_type in ["silma", "acegpt"]: 
+-            return self.load_ungated_pipeline(llm_type) 
+-        elif load_type.startswith("llama"):
+-            return self.load_gated_pipeline() 
+-        else:  
+-            raise NotImplementedError(
+-                f"{llm_type} not in {SUPPORTED_MODELS} & no config specified"
+-            )
+-    
+-    def get_run_llm(self, llm_type):
+-        run_type = llm_type + ''
++
++        if load_type == "jais":
++            return self.load_non_pipeline()
++        if load_type in ["silma", "acegpt", "tiny-test"]:
++            return self.load_ungated_pipeline(llm_type)
++        if load_type.startswith("llama") or load_type == "nilechat":
++            return self.load_gated_pipeline()
++        raise NotImplementedError(
++            f"{llm_type} not in {SUPPORTED_MODELS} & no config specified"
++        )
++
++    def get_run_llm(self, llm_type: str):
++        run_type = llm_type
+         if self.config:
+-            if self.config["load_model_type"] == "non-pipeline":
+-                run_type = "jais"
+-            else:
+-                run_type = "llama"
+-        elif run_type == "jais":
+-            return self.run_non_pipeline 
+-        elif run_type in ["silma", "acegpt", "llama", "llama-base"]: 
++            run_type = "jais" if self.config["load_model_type"] == "non-pipeline" else "llama"
++
++        if run_type == "jais":
++            return self.run_non_pipeline
++        if run_type in ["silma", "acegpt", "llama", "llama-base", "nilechat", "tiny-test"]:
+             return self.run_hf_pipeline
+-        else: 
+-            raise NotImplementedError(
+-                f"{llm_type} not in {SUPPORTED_MODELS} & no config specified"
+-            )
+-    
+-    def dialect2index(self, dialect):
++        raise NotImplementedError(
++            f"{llm_type} not in {SUPPORTED_MODELS} & no config specified"
++        )
++
++    def dialect2index(self, dialect: str) -> int:
+         return DIALECTS.index(COUNTRY2DIALECT[dialect])
+-    
+-    def clean_text(self, text):
+-        return text.replace("\n", " ") # Add other cleaning steps here
++
++    @staticmethod
++    def _clean_str(value: Any) -> str:
++        if value is None or (isinstance(value, float) and np.isnan(value)):
++            return ""
++        return str(value).replace("\n", " ").strip()
++
++    def clean_text(self, text: Any) -> Any:
++        """Safely clean strings OR chat-message lists/dicts without breaking chat templates."""
++        if isinstance(text, list):
++            cleaned_messages = []
++            for item in text:
++                if isinstance(item, dict):
++                    msg = dict(item)
++                    # Preserve multi-line formatting inside system instructions, clean user text safely
++                    if msg.get("role") == "system":
++                        msg["content"] = "" if msg.get("content") is None else str(msg["content"]).strip()
++                    else:
++                        msg["content"] = self._clean_str(msg.get("content", ""))
++                    cleaned_messages.append(msg)
++                else:
++                    cleaned_messages.append(self._clean_str(item))
++            return cleaned_messages
++        if isinstance(text, dict):
++            return self._clean_str(text.get("content", ""))
++        return self._clean_str(text)
++
++    def extract_prompt_str(self, prompt: Any) -> str:
++        """Extract the raw user prompt text from a string, dict, or chat-message list."""
++        if isinstance(prompt, list):
++            user_msgs = [
++                m.get("content", "")
++                for m in prompt
++                if isinstance(m, dict) and m.get("role") == "user"
++            ]
++            if user_msgs:
++                return self._clean_str(user_msgs[-1])
++            if prompt and isinstance(prompt[-1], dict):
++                return self._clean_str(prompt[-1].get("content", ""))
++            return self._clean_str(" ".join(str(x) for x in prompt))
++        if isinstance(prompt, dict):
++            return self._clean_str(prompt.get("content", ""))
++        return self._clean_str(prompt)
+ 
+     def get_macro_prob(self, probabilities, dialect):
+-        return sum([
+-            probabilities[i] for i in range(
+-                len(DIALECTS)
+-            ) if COUNTRY2MACRO_DIALECT[
+-                DIALECT2COUNTRY[DIALECTS[i]]
+-            ] == COUNTRY2MACRO_DIALECT[dialect]
+-        ])
+-    
++        return sum(
++            probabilities[i]
++            for i in range(len(DIALECTS))
++            if COUNTRY2MACRO_DIALECT[DIALECT2COUNTRY[DIALECTS[i]]]
++            == COUNTRY2MACRO_DIALECT[dialect]
++        )
++
+     def process_lid_label(self, model_out):
+         label = model_out[0][0]
+-        assert len(label) == 9 + 3 + 5
+-        assert label[0] == label[1] == label[7] == label[8] == label[-5] ==\
+-                '_'
++        assert len(label) == 9 + 3 + 5, f"Unexpected fastText label format: {label}"
++        assert label[0] == label[1] == label[7] == label[8] == label[-5] == "_"
+         return label[9:-5]
+-    
+-    def load_aldi_nadi(self, option="aldi"): 
+-        # -> (model, tokenzier)
++
++    def load_aldi_nadi(self, option="aldi"):
+         model_name = MOD2HF_NAME[option]
+         tokenizer = AutoTokenizer.from_pretrained(model_name)
+         model = AutoModelForSequenceClassification.from_pretrained(model_name)
++        model.to(self.device)
++        model.eval()
+         return model, tokenizer
+-    
+-    def load_aldi(self): 
++
++    def load_aldi(self):
+         print("Loading ALDi model...", flush=True)
+         return self.load_aldi_nadi(option="aldi")
+-    
++
+     def load_nadi(self):
+         print("Loading NADI model...", flush=True)
+         return self.load_aldi_nadi(option="nadi")
+-    
++
+     def load_lid(self):
+-        # -> model 
+         print("Loading fastText model...", flush=True)
+-        model = fasttext.load_model(fT_model_path) 
++        _patch_fasttext_numpy2()
++        model = fasttext.load_model(get_fasttext_model_path())
+         return model
+-    
+-    def run_aldi(self, text): 
+-        # text -> dialectness 
+-        inputs = self.aldi_tokenizer(text, return_tensors="pt")
+-        outputs = self.aldi_model(**inputs)
++
++    def run_aldi(self, text: str) -> float:
++        inputs = self.aldi_tokenizer(
++            text, return_tensors="pt", truncation=True, max_length=512
++        )
++        inputs = {k: v.to(self.device) for k, v in inputs.items()}
++        with torch.inference_mode():
++            outputs = self.aldi_model(**inputs)
+         logits = outputs.logits
+-        return min(max(0, logits[0][0].item()), 1)  
+-    
+-    def run_nadi(self, text, dialect="egy"): 
+-        # (text, dialect) -> (prob, macro_prob) 
+-        logits = self.nadi_model(
+-            **self.nadi_tokenizer(text, return_tensors="pt")
+-        ).logits 
++        return float(min(max(0.0, logits[0][0].item()), 1.0))
++
++    def run_nadi(self, text: str, dialect: str = "egy") -> Tuple[float, float]:
++        inputs = self.nadi_tokenizer(
++            text, return_tensors="pt", truncation=True, max_length=512
++        )
++        inputs = {k: v.to(self.device) for k, v in inputs.items()}
++        with torch.inference_mode():
++            logits = self.nadi_model(**inputs).logits
+         probabilities = torch.softmax(logits, dim=1).flatten().tolist()
+-        
+-        # Calculate prob 
+-        dialect_idx = self.dialect2index(dialect)
+-        prob = probabilities[dialect_idx] 
+ 
+-        # Calculate macro_prob 
+-        macro_prob = self.get_macro_prob(probabilities, dialect)
++        dialect_idx = self.dialect2index(dialect)
++        prob = float(probabilities[dialect_idx])
++        macro_prob = float(self.get_macro_prob(probabilities, dialect))
++        return prob, macro_prob
+ 
+-        return prob, macro_prob 
+-    
+-    def run_lid(self, text): 
+-        # text -> lang_id (bool-like) 
+-        label = self.process_lid_label(self.lid_model.predict(text)) 
++    def run_lid(self, text: str) -> int:
++        clean = self._clean_str(text)
++        if not clean:
++            return 0
++        label = self.process_lid_label(self.lid_model.predict(clean))
+         if label in MICROLANGUAGE_MAP[self.target_lang]:
+-            return 1 
+-        return 0  
+-    
++            return 1
++        return 0
++
++    def _build_hf_pipeline(self, use_token: bool = False):
++        token = resolve_hf_token() if use_token else None
++        print(
++            f"Loading {self.llm_type} ({self.hf_model_id}) on {self.device} "
++            f"[dtype={self.model_dtype}, batch_size={self.batch_size}]...",
++            flush=True,
++        )
++        tokenizer = AutoTokenizer.from_pretrained(
++            self.hf_model_id,
++            token=token,
++            trust_remote_code=True,
++        )
++        tokenizer.padding_side = "left"
++        if tokenizer.pad_token is None and tokenizer.eos_token is not None:
++            tokenizer.pad_token = tokenizer.eos_token
++
++        # Guarantee Qwen2 chat template is configured for NileChat-3B & tiny-test
++        if (
++            self.llm_type in ("nilechat", "tiny-test")
++            or "nilechat" in self.hf_model_id.lower()
++            or "qwen2" in self.hf_model_id.lower()
++        ) and not getattr(tokenizer, "chat_template", None):
++            tokenizer.chat_template = DEFAULT_QWEN2_CHAT_TEMPLATE
++            print(
++                f"[INFO] Applied default Qwen2 chat template to tokenizer for {self.hf_model_id}",
++                flush=True,
++            )
++
++        load_kwargs: Dict[str, Any] = {
++            "trust_remote_code": True,
++            **_dtype_load_kwargs(self.model_dtype),
++        }
++        if token is not None:
++            load_kwargs["token"] = token
++        if not self.use_cpu:
++            load_kwargs["device_map"] = "cuda:0"
++
++        model = AutoModelForCausalLM.from_pretrained(self.hf_model_id, **load_kwargs)
++        if self.use_cpu:
++            model = model.to("cpu")
++
++        if self.lora_adapter:
++            from peft import PeftModel
++
++            print(f"Loading PEFT LoRA adapter from {self.lora_adapter}...", flush=True)
++            model = PeftModel.from_pretrained(model, self.lora_adapter)
++            model = model.merge_and_unload()
++            print("[OK] Merged LoRA adapter into base weights for inference.", flush=True)
++
++        model.eval()
++
++        pipe_kwargs: Dict[str, Any] = {
++            "model": model,
++            "tokenizer": tokenizer,
++            "batch_size": self.batch_size,
++        }
++        if self.use_cpu:
++            pipe_kwargs["device"] = -1
++
++        pipe = pipeline("text-generation", **pipe_kwargs)
++        return pipe, tokenizer
++
+     def load_non_pipeline(self):
+-        print("Loading non-pipeline model...", flush=True) 
++        print("Loading non-pipeline model...", flush=True)
++        token = resolve_hf_token()
+         tokenizer = AutoTokenizer.from_pretrained(
+-            self.hf_model_id, 
+-            use_auth_token=HF_TOKEN,
+-            device=DEVICE
++            self.hf_model_id,
++            token=token,
++            trust_remote_code=True,
+         )
+-        model = AutoModelForCausalLM.from_pretrained(
+-            self.hf_model_id, 
+-            device_map={"": DEVICE}, 
+-            trust_remote_code=True, 
+-            use_auth_token=HF_TOKEN,
+-        ).to(torch.device(DEVICE))
++        load_kwargs: Dict[str, Any] = {
++            "trust_remote_code": True,
++            "token": token,
++            **_dtype_load_kwargs(self.model_dtype),
++        }
++        if not self.use_cpu:
++            load_kwargs["device_map"] = "cuda:0"
++        model = AutoModelForCausalLM.from_pretrained(self.hf_model_id, **load_kwargs)
++        if self.use_cpu:
++            model = model.to("cpu")
+         return model, tokenizer
+-    
+-    def load_ungated_pipeline(self, option="silma"): 
+-        print(f"Loading {option.upper()} model...", flush=True) 
+-        pipe = pipeline(
+-            "text-generation", 
+-            model=self.hf_model_id, 
+-            model_kwargs={"torch_dtype": torch.bfloat16}, 
+-            device=DEVICE, # HACK 
+-        ) 
+-        return pipe, None 
+-    
+-    def load_gated_pipeline(self): 
+-        print(f"Loading Llama-like (gated pipeline) model...", flush=True)
+-        pipe = pipeline(
+-            "text-generation", 
+-            model=self.hf_model_id, 
+-            model_kwargs={"torch_dtype": torch.bfloat16}, 
+-            device=DEVICE, 
+-            token=HF_TOKEN
+-        ) 
+-        return pipe, None  
+-
+-    def run_non_pipeline(self, prompts): 
+-        # assert self.llm_type == "jais"
+-        outs = [] 
++
++    def load_ungated_pipeline(self, option="silma"):
++        return self._build_hf_pipeline(use_token=False)
++
++    def load_gated_pipeline(self):
++        return self._build_hf_pipeline(use_token=True)
++
++    def run_non_pipeline(self, prompts):
++        outs = []
+         for prompt in tqdm(prompts):
+             outs.append(
+                 jais.get_response(
+-                    prompt,
++                    self.extract_prompt_str(prompt),
+                     tokenizer=self.llm_tokenizer,
+-                    model=self.llm
+-                ) 
++                    model=self.llm,
++                )
+             )
+-        return outs 
+-    
+-    def run_hf_pipeline(self, prompts, batch_size=50):
+-        is_instruct = type(prompts[0]) == list
+-        batch_points = [i for i in range(len(prompts)) if i % batch_size == 0]
+-        outs = [] 
++        return outs
++
++    def run_hf_pipeline(self, prompts, batch_size: Optional[int] = None):
++        if not prompts:
++            return []
++        bs = batch_size or self.batch_size
++        is_chat_input = isinstance(prompts[0], list)
++        batch_points = list(range(0, len(prompts), bs))
++        outs: List[str] = []
++
++        pad_id = (
++            self.llm.tokenizer.pad_token_id
++            if self.llm.tokenizer.pad_token_id is not None
++            else self.llm.tokenizer.eos_token_id
++        )
++
++        # Avoid sampling warnings when greedy decoding (do_sample=False)
++        gen_kwargs: Dict[str, Any] = {
++            "return_full_text": False,
++            "max_new_tokens": self.max_new_tokens,
++            "pad_token_id": pad_id,
++            "do_sample": False,
++        }
++
+         for batch_point in tqdm(batch_points):
+-            batch_prompts = prompts[batch_point: batch_point + batch_size]
+-            if is_instruct:
+-                outs_here = [
+-                    item[0]['generated_text'][-1][
+-                        'content'
+-                    ] for item in self.llm(
+-                        batch_prompts,  
+-                        return_full_text=False, 
+-                        max_new_tokens=GENERATION_LIMIT,
+-                        pad_token_id=self.llm.tokenizer.eos_token_id
+-                    )
+-                ]
+-            else:
+-                outs_here = [
+-                    item[0]['generated_text'] for item in self.llm(
+-                        batch_prompts, 
+-                        return_full_text=False, 
+-                        max_new_tokens=GENERATION_LIMIT,
+-                        pad_token_id=self.llm.tokenizer.eos_token_id
+-                    )
+-                ]
+-            outs += outs_here
+-        # clean_outs = [] 
+-        # for out, prompt in zip(outs, prompts):
+-        #     clean_out = out.strip() 
+-        #     if clean_out.startswith(prompt): 
+-        #         clean_out = clean_out[len(prompt):].strip() 
+-        #     clean_outs.append(clean_out) 
++            batch_prompts = prompts[batch_point : batch_point + bs]
++            with torch.inference_mode():
++                raw_outputs = self.llm(batch_prompts, **gen_kwargs)
++
++            for item in raw_outputs:
++                gen = item[0]["generated_text"] if isinstance(item, list) else item["generated_text"]
++                if isinstance(gen, list):
++                    # Chat pipeline returning full conversation list
++                    outs.append(str(gen[-1].get("content", "")))
++                else:
++                    outs.append(str(gen))
+         return outs
+-    
++
+     def adi2_eval(self, prompts):
+         all_scores = {
+-            "prob": [], 
+-            "dialectness": [], 
+-            "score": [], 
+-            "macro_score": []
+-        } 
++            "acc": [],
++            "prob": [],
++            "macro_prob": [],
++            "dialectness": [],
++            "score": [],
++            "macro_score": [],
++        }
+         print(
+-            f"Running LLM for {self.dialect} {self.llm_type}...", 
+-            flush=True
+-        )
+-        outputs = self.run_llm(
+-            [self.clean_text(prompt) for prompt in prompts]
++            f"Running LLM for {self.dialect} {self.llm_type} ({len(prompts)} samples)...",
++            flush=True,
+         )
++        cleaned_prompts = [self.clean_text(prompt) for prompt in prompts]
++        outputs = self.run_llm(cleaned_prompts)
++
+         print(
+-            f"Getting scores for {self.dialect} {self.llm_type}...", 
+-            flush=True
++            f"Getting scores for {self.dialect} {self.llm_type}...",
++            flush=True,
+         )
+-        for output in tqdm(outputs): 
+-            clean_output = self.clean_text(output)
+-            # Check if output is in right language 
++        sample_records: List[Dict[str, Any]] = []
++        for raw_prompt, output in tqdm(list(zip(prompts, outputs))):
++            prompt_str = self.extract_prompt_str(raw_prompt)
++            clean_output = self._clean_str(output)
+             lang_id = self.run_lid(clean_output) if clean_output else 0
+             if not lang_id or self.target_lang != "ara" or self.dialect == "msa":
+-                for key in all_scores:
+-                    all_scores[key].append(0.)
+-                continue 
+-            prob, macro_prob = self.run_nadi(clean_output, self.dialect)
+-            dialectness = self.run_aldi(clean_output) 
+-            score = prob * dialectness 
+-            macro_score = macro_prob * dialectness 
+-            # Collect scores
++                prob, macro_prob, dialectness, score, macro_score = 0.0, 0.0, 0.0, 0.0, 0.0
++            else:
++                prob, macro_prob = self.run_nadi(clean_output, self.dialect)
++                dialectness = self.run_aldi(clean_output)
++                score = prob * dialectness
++                macro_score = macro_prob * dialectness
++
++            all_scores["acc"].append(float(lang_id))
+             all_scores["prob"].append(prob)
+-            all_scores["dialectness"].append(dialectness) 
+-            all_scores["score"].append(score) 
+-            all_scores["macro_score"].append(macro_score) 
+-        # Collect averages 
++            all_scores["macro_prob"].append(macro_prob)
++            all_scores["dialectness"].append(dialectness)
++            all_scores["score"].append(score)
++            all_scores["macro_score"].append(macro_score)
++
++            sample_records.append(
++                {
++                    "prompts": prompt_str,
++                    "generations": clean_output,
++                    "desired_output_dialect": self.dialect,
++                    "acc": float(lang_id),
++                    "prob": prob,
++                    "macro_prob": macro_prob,
++                    "dialectness": dialectness,
++                    "score": score,
++                    "macro_score": macro_score,
++                }
++            )
++
++        self.last_sample_records = sample_records
+         mean_score_dict = {
+-            key: np.mean(all_scores[key]) for key in all_scores
++            key: float(np.mean(all_scores[key])) if all_scores[key] else 0.0
++            for key in all_scores
+         }
+         return mean_score_dict, outputs
+ 
+ 
+ class MTEvaluator(BaseEvaluator):
+     def __init__(self, llm_type, mt_direction="eng-egy", **kwargs):
+-        dialect, target_lang = self.retrieve_dialect_lang_from_direction(
+-            mt_direction
+-        )
+-        self.mt_direction = mt_direction 
++        dialect, target_lang = self.retrieve_dialect_lang_from_direction(mt_direction)
++        self.mt_direction = mt_direction
+         super().__init__(
+-            llm_type=llm_type, 
+-            dialect=dialect, 
++            llm_type=llm_type,
++            dialect=dialect,
+             target_lang=target_lang,
+-            **kwargs
+-        ) 
+-    
++            **kwargs,
++        )
++
+     def retrieve_dialect_lang_from_direction(self, mt_direction):
+-        dialect = mt_direction.split('-')[-1]
++        dialect = mt_direction.split("-")[-1]
+         target_lang = "eng" if dialect == "eng" else "ara"
+-        return dialect, target_lang 
+-    
++        return dialect, target_lang
++
+     def __call__(self, prompts, refs):
+-        mean_score_dict, hyps = self.adi2_eval(prompts) 
+-        # Want "SpBLEU_corpus_score" and "ChrF_corpus_score"
+-        mean_score_dict.update(
+-            spbleu_corpus_score(labels=refs, generations=hyps)
+-        )
+-        mean_score_dict.update(
+-            chrf_corpus_score(labels=refs, generations=hyps)
+-        )
+-        return mean_score_dict, hyps 
++        mean_score_dict, hyps = self.adi2_eval(prompts)
++        mean_score_dict.update(spbleu_corpus_score(labels=refs, generations=hyps))
++        mean_score_dict.update(chrf_corpus_score(labels=refs, generations=hyps))
++        mean_score_dict.update(chrfpp_corpus_score(labels=refs, generations=hyps))
++
++        s_chrf, s_chrfpp = _sentence_chrf_scores(labels=refs, generations=hyps)
++        for rec, ref, sc, scpp in zip(self.last_sample_records, refs, s_chrf, s_chrfpp):
++            rec["refs"] = "" if ref is None else str(ref).strip()
++            rec["mt_direction"] = self.mt_direction
++            rec["chrf"] = sc
++            rec["chrf++"] = scpp
+ 
++        return mean_score_dict, hyps
+ 
+-class LingualEvaluator(BaseEvaluator): 
++
++class LingualEvaluator(BaseEvaluator):
+     def __call__(self, prompts):
+         return self.adi2_eval(prompts)
+ 
+ 
++def _is_chat_model(llm: str, hf_model_id: str) -> bool:
++    lower_id = hf_model_id.lower()
++    lower_llm = llm.lower()
++    if "base" in lower_llm or lower_id.endswith("-base"):
++        return False
++    return (
++        "instruct" in lower_id
++        or "chat" in lower_id
++        or "nilechat" in lower_id
++        or lower_llm in ("nilechat", "tiny-test")
++    )
++
++
++def _build_formatted_prompts(
++    raw_prompts: List[str],
++    is_chat: bool,
++    system_prompt: str = "",
++    few_shot_examples: Optional[List[Dict[str, str]]] = None,
++    nshot_prefix: Any = None,
++    task: str = "monolingual",
++) -> List[Any]:
++    few_shot_examples = few_shot_examples or []
++    formatted = []
++
++    if is_chat:
++        base_messages: List[Dict[str, str]] = []
++        if system_prompt:
++            base_messages.append({"role": "system", "content": system_prompt})
++        for ex in few_shot_examples:
++            base_messages.append({"role": "user", "content": ex["user"]})
++            base_messages.append({"role": "assistant", "content": ex["assistant"]})
++        if isinstance(nshot_prefix, list):
++            base_messages.extend(nshot_prefix)
++        for p in raw_prompts:
++            formatted.append(base_messages + [{"role": "user", "content": p}])
++    else:
++        prefix_parts = []
++        if system_prompt:
++            prefix_parts.append(system_prompt)
++        for ex in few_shot_examples:
++            prefix_parts.append(f"Q: {ex['user']}\nA: {ex['assistant']}")
++        if isinstance(nshot_prefix, str) and nshot_prefix:
++            prefix_parts.append(nshot_prefix)
++        prefix_text = "\n\n".join(prefix_parts)
++        suffix = TASK2NSHOT_SUFFIX.get(task, "") if nshot_prefix else ""
++        for p in raw_prompts:
++            if prefix_text:
++                formatted.append(f"{prefix_text}\n\n{p}{suffix}")
++            else:
++                formatted.append(f"{p}{suffix}")
++    return formatted
++
++
+ def run_evaluation(
+-        data_dir, # data/mono or data/xling
+-        out_pkl,
+-        out_dir,
+-        task="monolingual",
+-        test_bool=False,
+-        llms=SUPPORTED_MODELS,
+-        dialects=["dza", "mar", "egy", "sdn", "pse", "syr", "sau", "kwt"],
+-        nshot=0,
+-        use_config=None,
+-    ):
+-    in_data_organizer = InDataOrganizer(data_dir, task=task, test=test_bool) 
+-    prompt_organization = in_data_organizer.organize_prompts() 
++    data_dir: str,
++    out_pkl: str,
++    out_dir: str,
++    task: str = "monolingual",
++    test_bool: bool = False,
++    llms: List[str] = SUPPORTED_MODELS,
++    dialects: Optional[List[str]] = None,
++    nshot: int = 0,
++    use_config: Optional[str] = None,
++    use_cpu: bool = False,
++    max_samples: Optional[int] = None,
++    system_prompt_file: Optional[str] = None,
++    lora_adapter: Optional[str] = None,
++    run_name: Optional[str] = None,
++    model_id_override: Optional[str] = None,
++    batch_size: Optional[int] = None,
++    max_new_tokens: int = GENERATION_LIMIT,
++):
++    if dialects is None:
++        dialects = ["dza", "mar", "egy", "sdn", "pse", "syr", "sau", "kwt"]
++
++    in_data_organizer = InDataOrganizer(
++        data_dir, task=task, test=test_bool, max_samples=max_samples
++    )
++    prompt_organization = in_data_organizer.organize_prompts()
+     if task == "mt":
+-        ref_organization = in_data_organizer.organize_prompts(mt_refs=True) 
++        ref_organization = in_data_organizer.organize_prompts(mt_refs=True)
++
+     output_organization = {genre: {} for genre in prompt_organization}
+     out_prompt_organization = {genre: {} for genre in prompt_organization}
++    samples_organization = {genre: {} for genre in prompt_organization}
++
+     total_evals = len(llms) * sum(
+-        [len(prompt_organization[genre]) for genre in prompt_organization]
++        len([d for d in dialects if d in prompt_organization[genre]])
++        for genre in prompt_organization
+     )
++    if total_evals == 0:
++        raise FileNotFoundError(
++            f"No matching CSV splits found under '{data_dir}' for task='{task}' and dialects={dialects}. "
++            f"Ensure AL-QASIDA data preparation (e.g. download_flores.py + create_dataset.py for MT) has run."
++        )
+ 
+-    # Get config if passed
+     if use_config:
+-        with open(use_config, 'r') as f:
++        with open(use_config, "r", encoding="utf-8") as f:
+             config = json.load(f)
+     else:
+         config = None
+ 
+-    # Set up nshots
+     lang2prefix = {}
+     if nshot:
+-        with open(NSHOT2JSON[nshot], 'r') as f:
+-            task2lang2prefix = json.load(f) 
++        with open(NSHOT2JSON[nshot], "r", encoding="utf-8") as f:
++            task2lang2prefix = json.load(f)
+         if task in task2lang2prefix:
+             lang2prefix = task2lang2prefix[task]
+         else:
+             print(
+-                f"WARNING: nshot set to {nshot}, "\
+-                f"but no shot strings available for {task},"\
+-                f"Defaulting to 0-shot"
++                f"WARNING: nshot set to {nshot}, but no shot strings available for {task}. "
++                "Defaulting to 0-shot"
+             )
+     elif config:
+-        lang2prefix = config['prefixes']
++        lang2prefix = config.get("prefixes", {})
+ 
+-    # Actual loop
+     count_idx = 0
+-    for llm in llms: # In output must be dir with task 
+-        if llm not in out_pkl:
+-            out_pkl += "_" + llm
++    for llm in llms:
++        effective_run_name = run_name if (run_name and len(llms) == 1) else llm
++        llm_out_pkl = out_pkl if effective_run_name in out_pkl else f"{out_pkl}_{effective_run_name}"
+ 
+-        if config:
+-            hf_model_id = config['hf_name']
++        if model_id_override:
++            hf_model_id = model_id_override
++        elif config:
++            hf_model_id = config["hf_name"]
+         else:
+             hf_model_id = MOD2HF_NAME[llm]
+-        is_instruct = "instruct" in hf_model_id.lower()
+-        if is_instruct:
++
++        is_chat = _is_chat_model(llm, hf_model_id)
++        if is_chat:
+             print(
+-                "Using templative prompts because subword `instruct'"\
+-                " found in model ID"
++                f"Using chat-template prompts for {llm} ({hf_model_id})",
++                flush=True,
+             )
+-        
+-        for genre in prompt_organization: 
++
++        for genre in prompt_organization:
+             dialect_intersection = [
+                 d for d in dialects if d in prompt_organization[genre]
+             ]
+             for dialect in dialect_intersection:
+                 count_idx += 1
+-                print("#####" * 10) 
+-                print(f"Running evaluation for {dialect} {genre} {llm}" + \
+-                    f" ({count_idx}/{total_evals})")
++                print("#####" * 10)
++                print(
++                    f"Running evaluation for {dialect} | {genre} | {effective_run_name} "
++                    f"({count_idx}/{total_evals})"
++                )
+                 print("#####" * 10, flush=True)
+-                
+-                prompts = prompt_organization[genre][dialect] 
+-
+-                if is_instruct:
+-                    prompts = [
+-                        [{"role": "user", "content": p}] for p in prompts
+-                    ]
+-
+-                if dialect in lang2prefix: # Add n shots
+-                    prefix = lang2prefix[lang]
+-                    if type(prompts[0]) == str:
+-                        suffix = ""
+-                        if task in TASK2NSHOT_SUFFIX:
+-                            suffix = TASK2NSHOT_SUFFIX[task]
+-                    else:
+-                        suffix = []
+-                    print(f"Using prefix = {prefix}")
+-                    print(f"And using suffix = {suffix}", flush=True)
+-                    prompts = [prefix + prompt + suffix for prompt in prompts]
+-                        
+-                # Run eval
++
++                raw_prompts = prompt_organization[genre][dialect]
++                system_prompt, few_shot_examples = load_system_prompt_spec(
++                    system_prompt_file, task=task, dialect=dialect
++                )
++                nshot_prefix = lang2prefix.get(dialect)
++
++                prompts = _build_formatted_prompts(
++                    raw_prompts=raw_prompts,
++                    is_chat=is_chat,
++                    system_prompt=system_prompt,
++                    few_shot_examples=few_shot_examples,
++                    nshot_prefix=nshot_prefix,
++                    task=task,
++                )
++
++                # Clear any residual cache before instantiating split evaluator
++                gc.collect()
++                if torch.cuda.is_available() and not use_cpu:
++                    torch.cuda.empty_cache()
++
++                eval_kwargs = dict(
++                    config=config,
++                    use_cpu=use_cpu,
++                    batch_size=batch_size,
++                    lora_adapter=lora_adapter,
++                    model_id_override=model_id_override,
++                    max_new_tokens=max_new_tokens,
++                )
+                 if task == "mt":
+                     evaluator = MTEvaluator(
+-                        llm_type=llm, mt_direction=dialect, config=config
++                        llm_type=llm, mt_direction=dialect, **eval_kwargs
+                     )
+                     refs = ref_organization[genre][dialect]
+                     mean_score_dict, outs = evaluator(prompts, refs)
+                 else:
+                     evaluator = LingualEvaluator(
+-                        llm_type=llm, dialect=dialect, config=config
++                        llm_type=llm, dialect=dialect, **eval_kwargs
+                     )
+-                    mean_score_dict, outs = evaluator(prompts) 
+-                output_organization[genre][dialect] = mean_score_dict 
+-                out_prompt_organization[genre][dialect] = outs 
++                    mean_score_dict, outs = evaluator(prompts)
++
++                output_organization[genre][dialect] = mean_score_dict
++                out_prompt_organization[genre][dialect] = outs
++                samples_organization[genre][dialect] = evaluator.last_sample_records
+ 
+-                with open(out_pkl + "_scores.pkl", 'wb') as f:
++                with open(llm_out_pkl + "_scores.pkl", "wb") as f:
+                     pkl.dump(output_organization, f)
+-                with open(out_pkl + "_completions.pkl", 'wb') as f:
++                with open(llm_out_pkl + "_completions.pkl", "wb") as f:
+                     pkl.dump(out_prompt_organization, f)
+-                
+-                print(); del evaluator 
+-        
+-        # Out data organization 
++
++                print(f"[METRICS] {genre} / {dialect}: {mean_score_dict}", flush=True)
++                del evaluator
++                gc.collect()
++                if torch.cuda.is_available() and not use_cpu:
++                    torch.cuda.empty_cache()
++
+         out_data_organizer = OutDataOrganizer(
+-            data_dict=output_organization, 
+-            llm=llm, 
+-            task=task, 
+-            reports_dir=out_dir
++            data_dict=output_organization,
++            llm=effective_run_name,
++            task=task,
++            reports_dir=out_dir,
++            samples_dict=samples_organization,
+         )
+         out_data_organizer.organize_data()
+ 
+-if __name__ == "__main__":
+ 
+-    parser = argparse.ArgumentParser() 
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(
++        description="AL-QASIDA Evaluator (patched for AMIYA Egyptian Arabic ablations)"
++    )
+     parser.add_argument("--data-dir", required=True, type=str)
+     parser.add_argument("--test", action="store_true")
+-    parser.add_argument("--cpu", action="store_true") 
++    parser.add_argument("--cpu", action="store_true")
+     parser.add_argument("--out-dir", default="../llm_outputs", type=str)
+-    parser.add_argument("--task", default="monolingual", type=str)
+     parser.add_argument(
+-        "--llm", 
+-        default=None, 
+-        # choices=SUPPORTED_MODELS
+-    )
+-    parser.add_argument(
+-        "--nshot", 
+-        type=int,
+-        default=0, 
+-        choices=[0,5]
++        "--task", default="monolingual", choices=["monolingual", "crosslingual", "mt"]
+     )
++    parser.add_argument("--llm", default=None, type=str)
++    parser.add_argument("--nshot", type=int, default=0, choices=[0, 5])
+     parser.add_argument(
+         "--use_config",
+         type=str,
+         default=None,
+-        help="Use for customization, e.g. output of create_config.py"
++        help="Use for customization, e.g. output of create_config.py",
+     )
+     parser.add_argument(
+         "--dialects",
+         nargs="+",
+         default=[],
+-        help="E.g. mar egy dza"
++        help="E.g. egy or egy-eng egy-msa eng-egy msa-egy",
++    )
++    parser.add_argument(
++        "--max-samples",
++        type=int,
++        default=None,
++        help="Optional cap on samples per split (e.g. 2 for local CPU smoke tests)",
++    )
++    parser.add_argument(
++        "--system-prompt-file",
++        type=str,
++        default=None,
++        help="Optional path to .txt or task-aware .json prompt template for prompt ablations",
++    )
++    parser.add_argument(
++        "--lora-adapter",
++        type=str,
++        default=None,
++        help="Optional path or HF repo ID of a PEFT LoRA adapter to merge onto the base model",
++    )
++    parser.add_argument(
++        "--run-name",
++        type=str,
++        default=None,
++        help="Optional custom output folder prefix (defaults to --llm) to isolate ablation runs",
++    )
++    parser.add_argument(
++        "--model-id",
++        type=str,
++        default=None,
++        help="Optional HF model ID or local checkpoint override",
++    )
++    parser.add_argument(
++        "--batch-size",
++        type=int,
++        default=None,
++        help="Generation batch size (defaults to 32 on CUDA, 2 on CPU)",
++    )
++    parser.add_argument(
++        "--max-new-tokens",
++        type=int,
++        default=GENERATION_LIMIT,
++        help="Maximum generated tokens per prompt (default: 128)",
++    )
++    parser.add_argument(
++        "--seed",
++        type=int,
++        default=42,
++        help="Random seed for reproducibility (default: 42)",
+     )
+     args = parser.parse_args()
+ 
++    set_global_seed(args.seed)
++
+     if args.llm in SUPPORTED_MODELS and args.use_config:
+-        usr_warning_response = "" 
+-        while usr_warning_response.lower() not in {'y', 'n'}:
++        usr_warning_response = ""
++        while usr_warning_response.lower() not in {"y", "n"}:
+             usr_warning_response = input(
+-                f"WARNING: You are using a default supported model {args.llm} "\
+-                f"but with customized settings in {args.use_config}. "\
++                f"WARNING: You are using a default supported model {args.llm} "
++                f"but with customized settings in {args.use_config}. "
+                 "Are you sure you want to proceed? (Y/n) "
+-            ) 
+-        if usr_warning_response.lower() == 'n':
++            )
++        if usr_warning_response.lower() == "n":
+             raise KeyboardInterrupt("User quit")
+ 
+     if not (args.cpu or torch.cuda.is_available()):
+-        raise RuntimeError("Need GPU")
+-    
++        raise RuntimeError("Need GPU (or pass --cpu for local CPU testing)")
++
+     out_pkl_dir = os.path.join(args.out_dir, "pkls")
+-    if not os.path.exists(out_pkl_dir):
+-        os.makedirs(out_pkl_dir) 
+-    
++    os.makedirs(out_pkl_dir, exist_ok=True)
++
+     if args.llm:
+         llm_list = [args.llm]
+-        out_pkl_fn = os.path.join(out_pkl_dir, f"{args.task}_{args.llm}")
++        run_tag = args.run_name or args.llm
++        out_pkl_fn = os.path.join(out_pkl_dir, f"{args.task}_{run_tag}")
+     else:
+         llm_list = SUPPORTED_MODELS
+         out_pkl_fn = os.path.join(out_pkl_dir, args.task)
+-    
++
+     task_abbrev = TASK2ABBREV[args.task]
+ 
+-    dialects = args.dialects 
+     if args.dialects:
+         dialects = args.dialects
+         for dialect in dialects:
+-            assert dialect in TASK2DIALECTS[args.task], \
+-                f"{dialect} not supported for {args.task}"
++            assert dialect in TASK2DIALECTS[args.task], (
++                f"{dialect} not supported for {args.task} "
++                f"(supported: {TASK2DIALECTS[args.task]})"
++            )
+     else:
+-        dialects = TASK2DIALECTS[args.task] 
++        dialects = TASK2DIALECTS[args.task]
+ 
+     run_evaluation(
+-        data_dir=os.path.join(args.data_dir, task_abbrev), 
++        data_dir=os.path.join(args.data_dir, task_abbrev),
+         out_pkl=out_pkl_fn,
+         out_dir=args.out_dir,
+         task=args.task,
+@@ -574,7 +1025,13 @@ if __name__ == "__main__":
+         dialects=dialects,
+         test_bool=args.test,
+         nshot=args.nshot,
++        use_config=args.use_config,
++        use_cpu=args.cpu,
++        max_samples=args.max_samples,
++        system_prompt_file=args.system_prompt_file,
++        lora_adapter=args.lora_adapter,
++        run_name=args.run_name,
++        model_id_override=args.model_id,
++        batch_size=args.batch_size,
++        max_new_tokens=args.max_new_tokens,
+     )
+-
+-
+-
+diff --git a/eval/maps.py b/eval/maps.py
+index 8d4aaa3..246a009 100644
+--- a/eval/maps.py
++++ b/eval/maps.py
+@@ -69,6 +69,7 @@ COUNTRY2MACRO_DIALECT = {
+ 
+ DIALECTS8 = ["dza", "mar", "egy", "sdn", "pse", "syr", "sau", "kwt"]
+ DIALECTS4 = ["dza", "egy", "syr", "sau"]
++EGY_MT_DIRECTIONS = ["egy-eng", "egy-msa", "eng-egy", "msa-egy"]
+ MT_DIRECTIONS = list(map(lambda x: f"eng-{x}", DIALECTS4)) + list(
+         map(lambda x: f"msa-{x}", DIALECTS4)
+     ) + list(
+@@ -76,6 +77,10 @@ MT_DIRECTIONS = list(map(lambda x: f"eng-{x}", DIALECTS4)) + list(
+     ) + list(
+         map(lambda x: f"{x}-msa", DIALECTS4)
+     )
++for _egy_dir in EGY_MT_DIRECTIONS:
++    if _egy_dir not in MT_DIRECTIONS:
++        MT_DIRECTIONS.append(_egy_dir)
++
+ TASK2DIALECTS = {
+     "monolingual": DIALECTS8,
+     "crosslingual": DIALECTS8, 

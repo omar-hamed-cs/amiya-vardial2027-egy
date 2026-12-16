@@ -1,0 +1,28 @@
+# Python & Jupyter
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.venv/
+venv/
+.DS_Store
+
+# Secrets (NEVER commit HF tokens!)
+al-qasida/eval/tokens.py
+.env
+
+# Ephemeral / heavy model weights, caches, and temporary smoke test outputs
+outputs/
+tests/tmp_*/
+al-qasida/llm_outputs/pkls/
+al-qasida/llm_outputs/tiny-test_*/
+al-qasida/data_processing/bitexts/flores200_dataset/
+*.tar.gz
+*.zip
+*.bin
+*.safetensors
+*.pt
+*.ckpt
+
+# Keep real results/ CSVs and analysis outputs tracked when ready, ignore huge pickles
+results/**/*.pkl

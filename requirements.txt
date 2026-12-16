@@ -1,0 +1,28 @@
+# AMIYA Shared Task (VarDial 2027, Egyptian Arabic `egy`) — Python Dependencies
+# Designed for Google Colab A100 (Python 3.12/3.13, NumPy 2.x) and local CPU testing.
+# Intentionally does NOT pin `torch`, `torchvision`, or `numpy` so Colab's native
+# CUDA PyTorch build and NumPy 2.x runtime are never clobbered.
+
+transformers>=4.49.0
+accelerate>=1.0.0
+peft>=0.14.0
+datasets>=3.3.0
+huggingface_hub>=0.25.0
+sacrebleu>=2.5.0
+sentencepiece>=0.2.0
+tiktoken>=0.9.0
+pandas>=2.2.0
+scikit-learn>=1.5.0
+scipy>=1.14.0
+matplotlib>=3.9.0
+tqdm>=4.66.0
+tabulate>=0.9.0
+
+# fastText LID (Colab notebooks automatically fall back to building from source
+# on Python 3.13 if a binary wheel is unavailable, and eval/evaluator.py includes
+# a runtime NumPy 2.x compatibility guard for fastText.predict()).
+fasttext-wheel>=0.9.2
+
+# Optional: uncomment only if running 4-bit QLoRA (--use-4bit) on smaller GPUs.
+# Default A100 training uses native bfloat16 LoRA without quantization overhead.
+# bitsandbytes>=0.45.0

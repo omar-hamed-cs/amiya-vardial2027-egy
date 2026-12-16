@@ -1,0 +1,4 @@
+Upstream Repository: https://github.com/JHU-CLSP/al-qasida.git
+Upstream Commit: 34e4dba26d04c8b41e4050753e70538cf152f2b7
+Vendored Subset: Core evaluation (`eval/`), dataset preparation (`data_processing/`), and feature extraction (`analysis/prep_feature_data.py`), excluding pre-existing upstream `llm_outputs/` baselines to guarantee clean isolation of our evaluated variants.
+Exact Patch Diff: See `al-qasida/UPSTREAM_PATCH.diff`.

@@ -1,0 +1,7 @@
+,prompt,completion,source,target_language,source_language,language
+0,"Translate from Egyptian Arabic into English. Output only the translation, do NOT output anything else before nor after it.
+الجو النهارده جميل جداً والشمس طالعة.
+Translation:","The weather today is very nice and the sun is out.",SMOKE_TEST,English,Egyptian Arabic,English
+1,"Translate from Egyptian Arabic into English. Output only the translation, do NOT output anything else before nor after it.
+أنا رايح السوق أشتري شوية فاكهة وخضار.
+Translation:","I am going to the market to buy some fruit and vegetables.",SMOKE_TEST,English,Egyptian Arabic,English
