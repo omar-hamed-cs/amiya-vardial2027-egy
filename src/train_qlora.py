@@ -26,6 +26,7 @@ import math
 import os
 import random
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -43,6 +44,7 @@ from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
     Trainer,
+    TrainerCallback,
     TrainingArguments,
 )
 
@@ -579,10 +581,126 @@ def save_training_artifacts(
     plt.close(fig)
 
 
+def find_latest_valid_checkpoint(search_dirs: List[Path]) -> Optional[Path]:
+    """
+    Scan `<dir>/checkpoints/checkpoint-*` and `<dir>/checkpoint-*` across `search_dirs`
+    and return the highest-step completed checkpoint (must contain `trainer_state.json`
+    so a partial checkpoint from a sudden Colab disconnect is skipped safely).
+    """
+    candidates: List[Tuple[int, Path]] = []
+    seen = set()
+    for base in search_dirs:
+        if not base or not base.exists():
+            continue
+        for parent in (base / "checkpoints", base):
+            if not parent.is_dir():
+                continue
+            for entry in parent.iterdir():
+                if not entry.is_dir():
+                    continue
+                m = re.fullmatch(r"checkpoint-(\d+)", entry.name)
+                if not m:
+                    continue
+                resolved = entry.resolve()
+                if resolved in seen:
+                    continue
+                if (entry / "trainer_state.json").is_file():
+                    seen.add(resolved)
+                    candidates.append((int(m.group(1)), entry))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda pair: pair[0], reverse=True)
+    return candidates[0][1]
+
+
+def resolve_resume_checkpoint(
+    resume_arg: Optional[str], output_dir: Path, drive_sync_dir: Optional[Path] = None
+) -> Optional[str]:
+    """Resolve `--resume-from-checkpoint` (`auto`, explicit path, or None/false)."""
+    if not resume_arg:
+        return None
+    norm = resume_arg.strip().lower()
+    if norm in ("none", "false", "no", "0"):
+        return None
+    if norm in ("auto", "true", "yes", "1"):
+        search_dirs = [output_dir]
+        if drive_sync_dir and drive_sync_dir.resolve() != output_dir.resolve():
+            search_dirs.append(drive_sync_dir)
+        latest = find_latest_valid_checkpoint(search_dirs)
+        if latest is not None:
+            print(f"[RESUME] Found latest valid checkpoint: {latest}", flush=True)
+            return str(latest)
+        print(
+            f"[RESUME] No existing checkpoint-* found in {[str(d) for d in search_dirs]}; starting from step 0.",
+            flush=True,
+        )
+        return None
+
+    explicit = Path(resume_arg)
+    if not explicit.is_dir():
+        raise FileNotFoundError(f"Requested --resume-from-checkpoint directory does not exist: {explicit}")
+    return str(explicit)
+
+
+class CheckpointPersistenceCallback(TrainerCallback):
+    """
+    Persists live `training_log.csv` on every checkpoint save and optionally mirrors
+    completed `checkpoint-*` folders to a separate `--drive-sync-dir` (pruning old ones).
+    """
+
+    def __init__(
+        self,
+        output_dir: Path,
+        drive_sync_dir: Optional[Path] = None,
+        save_total_limit: int = 2,
+    ):
+        self.output_dir = output_dir
+        self.drive_sync_dir = (
+            drive_sync_dir
+            if (drive_sync_dir and drive_sync_dir.resolve() != output_dir.resolve())
+            else None
+        )
+        self.save_total_limit = max(1, save_total_limit)
+
+    def on_save(self, args, state, control, **kwargs):
+        # Always flush live training log alongside checkpoints
+        if state.log_history:
+            log_df = pd.DataFrame(state.log_history)
+            log_df.to_csv(self.output_dir / "training_log.csv", index=False)
+            if self.drive_sync_dir is not None:
+                self.drive_sync_dir.mkdir(parents=True, exist_ok=True)
+                log_df.to_csv(self.drive_sync_dir / "training_log.csv", index=False)
+
+        ckpt_dir = Path(args.output_dir) / f"checkpoint-{state.global_step}"
+        if self.drive_sync_dir is not None and ckpt_dir.is_dir():
+            dst_ckpts = self.drive_sync_dir / "checkpoints"
+            dst_ckpts.mkdir(parents=True, exist_ok=True)
+            dst_ckpt = dst_ckpts / ckpt_dir.name
+            shutil.copytree(ckpt_dir, dst_ckpt, dirs_exist_ok=True)
+            # Prune oldest checkpoints on Drive to respect save_total_limit
+            synced = []
+            for p in dst_ckpts.iterdir():
+                m = re.fullmatch(r"checkpoint-(\d+)", p.name)
+                if m and p.is_dir():
+                    synced.append((int(m.group(1)), p))
+            synced.sort(key=lambda x: x[0], reverse=True)
+            for _, old_p in synced[self.save_total_limit :]:
+                shutil.rmtree(old_p, ignore_errors=True)
+            print(f"[SYNC] Mirrored {ckpt_dir.name} -> {dst_ckpt}", flush=True)
+        elif ckpt_dir.is_dir():
+            print(f"[CHECKPOINT] Saved {ckpt_dir}", flush=True)
+        return control
+
+
 def build_training_arguments(args, output_dir: Path, use_cpu: bool, use_bf16: bool) -> TrainingArguments:
     """Build TrainingArguments safely across transformers 4.51.x and 4.56+/5.x."""
     ta_params = inspect.signature(TrainingArguments.__init__).parameters
     eval_key = "eval_strategy" if "eval_strategy" in ta_params else "evaluation_strategy"
+
+    if args.save_steps and args.save_steps > 0:
+        save_strategy = "steps"
+    else:
+        save_strategy = "no" if args.dry_run else "epoch"
 
     kwargs: Dict[str, Any] = {
         "output_dir": str(output_dir / "checkpoints"),
@@ -595,8 +713,8 @@ def build_training_arguments(args, output_dir: Path, use_cpu: bool, use_bf16: bo
         "lr_scheduler_type": "cosine",
         "logging_steps": args.logging_steps,
         eval_key: "steps" if args.eval_steps else "epoch",
-        "save_strategy": "epoch" if not args.dry_run else "no",
-        "save_total_limit": 2,
+        "save_strategy": save_strategy,
+        "save_total_limit": args.save_total_limit,
         "seed": args.seed,
         "data_seed": args.seed,
         "bf16": use_bf16,
@@ -604,10 +722,12 @@ def build_training_arguments(args, output_dir: Path, use_cpu: bool, use_bf16: bo
         "report_to": "none",
         "remove_unused_columns": False,
         "label_names": ["labels"],
-        "dataloader_num_workers": 0,
+        "dataloader_num_workers": 0 if use_cpu else 2,
         "gradient_checkpointing": (not use_cpu) and args.gradient_checkpointing,
         "optim": "paged_adamw_8bit" if (args.use_4bit and not use_cpu) else "adamw_torch",
     }
+    if save_strategy == "steps":
+        kwargs["save_steps"] = args.save_steps
     # transformers v5.0 removed `warmup_ratio` and accepts float ratios (<1.0) in `warmup_steps`
     if "warmup_ratio" in ta_params:
         kwargs["warmup_ratio"] = args.warmup_ratio
@@ -679,6 +799,30 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-seq-length", type=int, default=1024)
     parser.add_argument("--logging-steps", type=int, default=10)
     parser.add_argument("--eval-steps", type=int, default=None)
+    parser.add_argument(
+        "--save-steps",
+        type=int,
+        default=200,
+        help="Save a resumable checkpoint every N optimizer steps (default: 200; set 0 for epoch-only)",
+    )
+    parser.add_argument(
+        "--save-total-limit",
+        type=int,
+        default=2,
+        help="Maximum number of step checkpoints to retain (default: 2)",
+    )
+    parser.add_argument(
+        "--resume-from-checkpoint",
+        type=str,
+        default=None,
+        help="Set to 'auto' to resume from latest checkpoint-* in --output-dir/--drive-sync-dir, or pass an explicit path",
+    )
+    parser.add_argument(
+        "--drive-sync-dir",
+        type=str,
+        default=None,
+        help="Optional persistent Drive directory to mirror checkpoints & logs on every save",
+    )
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--lora-alpha", type=int, default=32)
     parser.add_argument("--lora-dropout", type=float, default=0.05)
@@ -694,9 +838,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--gradient-checkpointing",
+        dest="gradient_checkpointing",
         action="store_true",
         default=True,
         help="Enable gradient checkpointing on CUDA (default: True)",
+    )
+    parser.add_argument(
+        "--no-gradient-checkpointing",
+        dest="gradient_checkpointing",
+        action="store_false",
+        help="Disable gradient checkpointing for faster training on high-VRAM GPUs (e.g. A100-80GB)",
     )
     parser.add_argument("--cpu", action="store_true", help="Force CPU execution")
     parser.add_argument(
@@ -726,11 +877,14 @@ def main() -> None:
     if args.dry_run:
         args.cpu = True
         args.use_4bit = False
-        args.epochs = 1.0
+        if args.epochs == 3.0:
+            args.epochs = 1.0
         args.batch_size = 2
         args.grad_accum = 1
         args.max_seq_length = min(args.max_seq_length, 512)
         args.logging_steps = 1
+        if args.save_steps == 200:
+            args.save_steps = 0
         args.lora_r = 4
         args.lora_alpha = 8
         model_id = args.model_id or DRY_RUN_MODEL_ID
@@ -744,7 +898,12 @@ def main() -> None:
     model_dtype = torch.float32 if use_cpu else (torch.bfloat16 if use_bf16 else torch.float16)
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
+    drive_sync_dir = Path(args.drive_sync_dir) if args.drive_sync_dir else None
     adapter_dir = output_dir / "adapter"
+
+    resume_ckpt = resolve_resume_checkpoint(
+        args.resume_from_checkpoint, output_dir=output_dir, drive_sync_dir=drive_sync_dir
+    )
 
     system_prompt = load_optional_system_prompt(args.system_prompt_file)
 
@@ -752,9 +911,12 @@ def main() -> None:
     print(f"AMIYA LoRA/QLoRA Training | model={model_id}")
     print(
         f"Device: {'cpu' if use_cpu else 'cuda:0'} | dtype={model_dtype} | "
-        f"4-bit={args.use_4bit} | seed={args.seed} | strip_think={strip_think_tags}"
+        f"4-bit={args.use_4bit} | grad_ckpt={(not use_cpu) and args.gradient_checkpointing} | "
+        f"batch={args.batch_size}x{args.grad_accum} | save_steps={args.save_steps} | seed={args.seed}"
     )
     print(f"Output Dir: {output_dir.resolve()}")
+    if resume_ckpt:
+        print(f"Resume    : {resume_ckpt}")
     print("=" * 72, flush=True)
 
     # 1. Load tokenizer & ensure Qwen2 chat template first (so we tokenize & filter before splitting)
@@ -903,15 +1065,24 @@ def main() -> None:
     )
     collator = CausalLMDataCollator(pad_token_id=tokenizer.pad_token_id)
 
+    callbacks = [
+        CheckpointPersistenceCallback(
+            output_dir=output_dir,
+            drive_sync_dir=drive_sync_dir,
+            save_total_limit=args.save_total_limit,
+        )
+    ]
+
     trainer = Trainer(
         model=model,
         args=training_args,
         train_dataset=train_ds,
         eval_dataset=val_ds,
         data_collator=collator,
+        callbacks=callbacks,
     )
 
-    train_result = trainer.train()
+    train_result = trainer.train(resume_from_checkpoint=resume_ckpt)
     eval_metrics = trainer.evaluate()
     if "eval_loss" in eval_metrics and eval_metrics["eval_loss"] < 20:
         eval_metrics["eval_perplexity"] = math.exp(eval_metrics["eval_loss"])
@@ -940,6 +1111,10 @@ def main() -> None:
         "max_seq_length": args.max_seq_length,
         "dtype": str(model_dtype),
         "use_4bit": args.use_4bit,
+        "gradient_checkpointing": (not use_cpu) and args.gradient_checkpointing,
+        "save_steps": args.save_steps,
+        "save_total_limit": args.save_total_limit,
+        "resumed_from_checkpoint": resume_ckpt,
         "strip_think_tags": strip_think_tags,
         "min_arabic_ratio": args.min_arabic_ratio,
         "lora_r": args.lora_r,
