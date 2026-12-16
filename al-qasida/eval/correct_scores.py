@@ -166,9 +166,16 @@ def rescore_outputs_dir(
     pattern = os.path.join(outputs_dir, "*", "*_samples.csv")
     filenames = sorted(glob.glob(pattern))
     if run_filter:
-        filenames = [
-            f for f in filenames if run_filter in os.path.basename(os.path.dirname(f))
-        ]
+        matched = []
+        for f in filenames:
+            folder_name = os.path.basename(os.path.dirname(f))
+            try:
+                parsed_model = parse_sample_csv_meta(f)[0]
+            except Exception:
+                parsed_model = folder_name
+            if parsed_model == run_filter or folder_name == run_filter:
+                matched.append(f)
+        filenames = matched
 
     if not filenames:
         print(

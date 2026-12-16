@@ -609,6 +609,8 @@ def build_training_arguments(args, output_dir: Path, use_cpu: bool, use_bf16: bo
         "gradient_checkpointing": (not use_cpu) and args.gradient_checkpointing,
         "optim": "paged_adamw_8bit" if (args.use_4bit and not use_cpu) else "adamw_torch",
     }
+    if (not use_cpu) and args.gradient_checkpointing and "gradient_checkpointing_kwargs" in ta_params:
+        kwargs["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
     if args.eval_steps:
         kwargs["eval_steps"] = args.eval_steps
     if "use_cpu" in ta_params:
@@ -875,6 +877,9 @@ def main() -> None:
         model = model.to("cpu")
     elif args.use_4bit:
         model = prepare_model_for_kbit_training(model)
+    elif args.gradient_checkpointing:
+        # Required for native bf16 LoRA + gradient checkpointing when base embeddings are frozen
+        model.enable_input_require_grads()
 
     # 5. Attach LoRA adapters
     lora_config = LoraConfig(

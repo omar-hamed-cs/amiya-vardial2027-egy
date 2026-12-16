@@ -3,18 +3,17 @@ Download FLORES dev split cleanly for AL-QASIDA (AMIYA Shared Task compliant).
 
 AMIYA Data Compliance:
   - Strictly uses the `dev` split (NEVER `devtest`).
-  - Compatible with both `datasets>=4.0` (parquet-backed `openlanguagedata/flores_plus`
-    or `facebook/flores` tarball) and legacy `datasets 3.x`.
+  - Uses native Parquet loading on both `facebook/flores` and `openlanguagedata/flores_plus`
+    so it works seamlessly on `datasets>=4.0` (no legacy loading scripts or tarballs)
+    regardless of which gated FLORES repository license the user accepted on Hugging Face.
 """
 
 import argparse
 import os
-import tarfile
 from pathlib import Path
 from typing import List, Optional
 
 from datasets import load_dataset
-from huggingface_hub import hf_hub_download
 
 SPLIT = "dev"  # Strictly dev for AMIYA shared task (NEVER devtest)
 
@@ -35,11 +34,11 @@ def _resolve_token() -> Optional[str]:
     return None
 
 
-def _get_lines_from_flores_plus(iso: str, script: str, split: str = SPLIT) -> List[str]:
-    """Load from parquet-native openlanguagedata/flores_plus (works on datasets 4.x)."""
+def _get_lines_from_hf_parquet(repo_id: str, iso: str, script: str, split: str = SPLIT) -> List[str]:
+    """Load native Parquet FLORES dev split (compatible with datasets 3.x & 4.x)."""
     flores_code = f"{iso}_{script}"
     data = load_dataset(
-        "openlanguagedata/flores_plus",
+        repo_id,
         flores_code,
         split=split,
         token=_resolve_token(),
@@ -48,51 +47,19 @@ def _get_lines_from_flores_plus(iso: str, script: str, split: str = SPLIT) -> Li
     return [str(datum[text_col]).strip() + "\n" for datum in data]
 
 
-def _get_lines_from_facebook_tarball(iso: str, script: str, split: str = SPLIT) -> List[str]:
-    """Download facebook/flores tarball directly (bypasses datasets 4.x script restriction)."""
-    flores_code = f"{iso}_{script}"
-    tar_path = hf_hub_download(
-        repo_id="facebook/flores",
-        filename="flores200_dataset.tar.gz",
-        repo_type="dataset",
-        token=_resolve_token(),
-    )
-    member_suffix = f"{split}/{flores_code}.{split}"
-    with tarfile.open(tar_path, "r:gz") as tf:
-        matches = [m for m in tf.getmembers() if m.name.endswith(member_suffix)]
-        if not matches:
-            raise FileNotFoundError(f"Could not locate {member_suffix} inside {tar_path}")
-        f = tf.extractfile(matches[0])
-        assert f is not None
-        return [line.decode("utf-8").strip() + "\n" for line in f.readlines()]
-
-
-def _get_lines_legacy(iso: str, script: str, split: str = SPLIT) -> List[str]:
-    flores_code = f"{iso}_{script}"
-    data = load_dataset(
-        "facebook/flores",
-        flores_code,
-        split=split,
-        token=_resolve_token(),
-        trust_remote_code=True,
-    )
-    return [str(datum["sentence"]).strip() + "\n" for datum in data]
-
-
 def get_lines(iso: str, script: str, split: str = SPLIT) -> List[str]:
     assert split == "dev", "AMIYA compliance: only FLORES `dev` split is permitted!"
     errors = []
-    for loader_name, loader in (
-        ("openlanguagedata/flores_plus", _get_lines_from_flores_plus),
-        ("facebook/flores tarball", _get_lines_from_facebook_tarball),
-        ("facebook/flores legacy", _get_lines_legacy),
-    ):
+    for repo_id in ("openlanguagedata/flores_plus", "facebook/flores"):
         try:
-            return loader(iso, script, split=split)
+            return _get_lines_from_hf_parquet(repo_id, iso, script, split=split)
         except Exception as exc:
-            errors.append(f"{loader_name}: {exc}")
+            errors.append(f"{repo_id}: {exc}")
     raise RuntimeError(
-        f"Failed to download FLORES {iso}_{script} ({split}). Errors:\n  - "
+        f"Failed to download FLORES {iso}_{script} ({split}). "
+        "Accept the gated dataset license on Hugging Face for either "
+        "https://huggingface.co/datasets/openlanguagedata/flores_plus or "
+        "https://huggingface.co/datasets/facebook/flores and ensure HF_TOKEN is set.\nErrors:\n  - "
         + "\n  - ".join(errors)
     )
 
