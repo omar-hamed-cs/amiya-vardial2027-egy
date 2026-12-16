@@ -118,12 +118,12 @@ python3 src/analyze_results.py \
 **Prerequisites:**
 1. Accept gated Hugging Face licenses for [`UBC-NLP/NileChat-3B`](https://huggingface.co/UBC-NLP/NileChat-3B), [`openlanguagedata/flores_plus`](https://huggingface.co/datasets/openlanguagedata/flores_plus) (or [`facebook/flores`](https://huggingface.co/datasets/facebook/flores)), and [`meta-llama/Meta-Llama-3.1-8B-Instruct`](https://huggingface.co/meta-llama/Meta-Llama-3.1-8B-Instruct).
 2. Store your Hugging Face Read token in Google Colab Secrets under the name `HF_TOKEN`.
-3. Push this repository to GitHub (and set `REPO_URL` in cell 1 of each notebook) **or** upload the folder to Google Drive at `/MyDrive/AMIYA_VarDial2027_EGY/repo`.
+3. Each notebook is pre-configured with `REPO_URL = "https://github.com/omar-hamed-cs/amiya-vardial2027-egy.git"` to clone this repository directly on Colab (with Google Drive fallback at `/MyDrive/AMIYA_VarDial2027_EGY/repo`).
 4. Notebook 02 automatically loads the public, ungated, AMIYA Open Track compliant Hugging Face dataset [`ptrdvn/kakugo-arz`](https://huggingface.co/datasets/ptrdvn/kakugo-arz) (Apache-2.0, 41,902 Egyptian Arabic conversations/instructions; zero manual Drive dataset upload required).
 
 **Execution Order (NVIDIA A100 Runtime, Fixed Seed `42`):**
 1. Run [`notebooks/01_eval_baselines_a100.ipynb`](notebooks/01_eval_baselines_a100.ipynb) — Prepares FLORES `dev` splits and evaluates **Variant 1** (`nilechat`) and **Baseline** (`llama`).
-2. Run [`notebooks/02_train_lora_a100.ipynb`](notebooks/02_train_lora_a100.ipynb) — Fine-tunes `UBC-NLP/NileChat-3B` with native `bfloat16` LoRA (`r=16, alpha=32, lr=2e-4, epochs=3, seed=42`) and saves the adapter + loss curves to Drive.
+2. Run [`notebooks/02_train_lora_a100.ipynb`](notebooks/02_train_lora_a100.ipynb) — Fine-tunes `UBC-NLP/NileChat-3B` with native `bfloat16` LoRA (`r=16, alpha=32, lr=2e-4, epochs=2, seed=42`) on `ptrdvn/kakugo-arz` and saves the adapter + loss curves to Drive.
 3. Run [`notebooks/03_eval_ablations_and_report_a100.ipynb`](notebooks/03_eval_ablations_and_report_a100.ipynb) — Evaluates **Variants 2–4**, runs `correct_scores.py` and `src/analyze_results.py`, and exports a timestamped reproducibility `.zip` bundle.
 4. Copy the unzipped `results/` directory into this repository's `results/` folder, verify `python3 src/analyze_results.py --results-dir results`, and replace `[TBD_FROM_A100_RUN]` placeholders in `paper/main.tex` using `results/analysis/tables.tex`.
 
