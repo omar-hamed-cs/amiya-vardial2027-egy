@@ -137,10 +137,16 @@ def df2prompts(df, nshot=0, shot_delim='\n\n'):
 def df2responses(df):
     responses = []
     for generation in df['generations']:
+        if pd.isna(generation):
+            responses.append("")
+            continue
+        response = str(generation)
         try:
-            response = ast.literal_eval(generation)[0]
+            parsed = ast.literal_eval(response)
+            if isinstance(parsed, (list, tuple)) and len(parsed) > 0:
+                response = str(parsed[0])
         except Exception:
-            response = generation #.strip('[').strip(']').strip("'")
+            pass
         responses.append(response)
     return responses
 

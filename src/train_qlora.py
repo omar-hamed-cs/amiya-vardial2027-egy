@@ -592,7 +592,6 @@ def build_training_arguments(args, output_dir: Path, use_cpu: bool, use_bf16: bo
         "gradient_accumulation_steps": args.grad_accum,
         "learning_rate": args.learning_rate,
         "weight_decay": args.weight_decay,
-        "warmup_ratio": args.warmup_ratio,
         "lr_scheduler_type": "cosine",
         "logging_steps": args.logging_steps,
         eval_key: "steps" if args.eval_steps else "epoch",
@@ -609,6 +608,11 @@ def build_training_arguments(args, output_dir: Path, use_cpu: bool, use_bf16: bo
         "gradient_checkpointing": (not use_cpu) and args.gradient_checkpointing,
         "optim": "paged_adamw_8bit" if (args.use_4bit and not use_cpu) else "adamw_torch",
     }
+    # transformers v5.0 removed `warmup_ratio` and accepts float ratios (<1.0) in `warmup_steps`
+    if "warmup_ratio" in ta_params:
+        kwargs["warmup_ratio"] = args.warmup_ratio
+    elif "warmup_steps" in ta_params:
+        kwargs["warmup_steps"] = args.warmup_ratio
     if (not use_cpu) and args.gradient_checkpointing and "gradient_checkpointing_kwargs" in ta_params:
         kwargs["gradient_checkpointing_kwargs"] = {"use_reentrant": False}
     if args.eval_steps:
