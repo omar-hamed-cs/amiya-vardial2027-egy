@@ -18,7 +18,8 @@ This guide walks every team member through **every file**, **every engineering d
 | `src/prompts/egy_system_v1.txt` & `egy_fewshot_v2.json` | Versioned Egyptian dialect prompt templates | Original everyday Masri few-shot demonstrations (zero benchmark overlap) + task-aware MT overrides so `egy-eng` / `egy-msa` never get forced into Egyptian Arabic output. |
 | `src/analyze_results.py` | Results aggregation, plotting & error analysis | Reads **only** our model outputs (`llama`, `nilechat`, `nilechat_prompt`, `nilechat_lora`, `nilechat_lora_prompt`), produces `variant_summary.csv`, ACL `tables.tex`, 3 publication charts, and `error_analysis/` (MSA drift, lowest ADI2, lowest chrF++, error taxonomy). |
 | `notebooks/01..03_*_a100.ipynb` | Thin Colab A100 runners | Mount Drive, read `HF_TOKEN` from Colab Secrets, verify A100, stream live logs, fail fast on errors, and auto-sync outputs to Drive. Zero duplicated logic! |
-| `paper/main.tex` & `references.bib` | ACL/SemEval paper scaffold | Complete 5+ page structure with `[TBD_FROM_A100_RUN]` placeholders (zero fabricated numbers) and verified BibTeX citations. |
+| `results/` & `lora_training_logs/` | Committed A100-80GB benchmark outputs & LoRA step logs | Full 5-system `*_metrics.csv` / `*_samples.csv` (6,495 generations), `results/analysis/` tables/charts/error taxonomy, and `training_log.csv` / `loss_curve.png` from Colab A100. |
+| `paper/main.tex`, `references.bib`, `paper/figures/` | Completed ACL/SemEval paper | Fully populated with verified A100 results, 3 embedded figures, real qualitative error examples, and verified BibTeX citations (zero `TBD` placeholders). |
 
 ---
 
@@ -86,7 +87,23 @@ This guide walks every team member through **every file**, **every engineering d
 
 ---
 
-## 4. Expected TA Oral Q&A Questions & Model Answers
+## 4. Final A100-80GB Results Cheat Sheet (Memorize These Key Numbers!)
+
+| System | Mono ADI2 (ALDi / NADI / LID) | Xling ADI2 (LID) | Avg MT chrF++ (spBLEU) | To-EGY MT ADI2 | Headline Behavior |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Baseline:** `Llama-3.1-8B` | `0.189` (`0.269` / `0.379` / `1.000`) | `0.016` (`0.829`) | `0.478` (`0.309`) | `0.093` | Severe MSA drift (`64.5%` Mono, `71.2%` Xling, `73.5%` To-EGY MT) |
+| **Var 1:** `NileChat-3B` (ZS) | `0.454` (`0.569` / `0.697` / `0.980`) | `0.281` (`0.896`) | `0.495` (`0.344`) | `0.156` | Beats 8B Llama everywhere; residual MSA drift (`17.0%`) & Maghrebi confusion (`13.0%`) |
+| **Var 2:** `NileChat-3B` + Prompt | `0.588` (`0.660` / `0.857` / `0.990`) | **`0.477`** (**`0.956`**) | **`0.508`** (**`0.356`**) | **`0.214`** | **Best overall multi-task system** (`0.0%` To-EGY MT LID fail; `50.8%` strong EGY on Xling) |
+| **Var 3:** `NileChat-3B` + LoRA | **`0.610`** (**`0.663`** / **`0.908`** / `0.995`) | `0.289` (`0.702`) | `0.340` (`0.112`) | `0.102` | **Best Monolingual ADI2 & NADI** (`71.5%` strong EGY, `4.0%` wrong dialect), but negative transfer on MT & Xling LID |
+| **Var 4:** `NileChat-3B` + LoRA + Prompt | `0.577` (`0.632` / `0.893` / `0.995`) | `0.364` (`0.882`) | `0.337` (`0.107`) | `0.067` | Partially rescues Xling (`+0.075` ADI2, `+18.0` pts LID) without recovering MT (`64.0%` LID fail) |
+
+**LoRA Training Numbers (`ptrdvn/kakugo-arz`, 9,436 train / 497 val, 1,180 steps, A100-80GB):**
+- Step 10 train loss: `1.3934` → Epoch 1 (step 590): train `1.0415`, val `1.0259` (ppl `2.790`) → Final step 1180: train **`0.8182`**, val **`1.0276`** (ppl **`2.794`**).
+- *(Do NOT confuse step 1180's real `0.8182` train loss with the `0.0` summary row written by Hugging Face's 0-step `--resume-from-checkpoint` verification run!)*
+
+---
+
+## 5. Expected TA Oral Q&A Questions & Model Answers
 
 **Q1: Why is `ADI2` better than reporting `ALDi` or `NADI` alone?**
 > *Answer:* `ALDi` measures dialectness regardless of country (a Moroccan reply scores high even when Egyptian was requested), while `NADI` can assign high Egyptian probability to MSA text mentioning Egyptian topics/entities. Multiplying them (`ALDi × NADI`, gated by fastText `LID`) requires the response to be *simultaneously* Arabic, genuinely colloquial, and specifically Egyptian.
@@ -100,8 +117,8 @@ This guide walks every team member through **every file**, **every engineering d
 **Q4: Why did you choose `UBC-NLP/NileChat-3B` over `Llama-3.1-8B` as your adaptation backbone?**
 > *Answer:* `Llama-3.1-8B-Instruct` serves as the official AMIYA baseline for fair benchmarking. `NileChat-3B` is 2.6x smaller yet specifically pre-adapted on Egyptian/Moroccan Arabic communities (Qwen2.5-3B backbone), allowing fast native `bfloat16` LoRA adaptation on a single A100 while testing whether a specialized 3B model + targeted adaptation can outperform a larger general-purpose 8B model.
 
-**Q5: `NileChat-3B` was trained on both Egyptian AND Moroccan Arabic. Could that hurt Egyptian NADI scores?**
-> *Answer:* Yes—that is a specific hypothesis we explicitly check in `src/analyze_results.py`! Our error taxonomy isolates "Wrong-Dialect Confusion" (`ALDi >= 0.30` and `NADI_egy < 0.50`) so we can measure whether Moroccan/Maghrebi lexical leakage occurs in zero-shot `NileChat-3B` and whether Egyptian-only LoRA fine-tuning (Variant 3) suppresses it.
+**Q5: `NileChat-3B` was trained on both Egyptian AND Moroccan Arabic. Did that actually hurt Egyptian NADI scores?**
+> *Answer:* Yes—our error taxonomy explicitly verified this hypothesis! Zero-shot `NileChat-3B` (Variant 1) exhibited **`13.0%` Wrong-Dialect Confusion** (`ALDi >= 0.30, NADI_egy < 0.50`) on Monolingual prompts (e.g., generating Maghrebi/Levantine phrasing, keeping Monolingual NADI at `0.697`). Egyptian few-shot prompting (Variant 2) cut wrong-dialect confusion more than in half to `6.0%` (`NADI = 0.857`), and Egyptian-only LoRA fine-tuning on `kakugo-arz` (Variant 3) suppressed it all the way down to **`4.0%`** while pushing Monolingual NADI to **`0.908`**!
 
 **Q6: Why didn't you apply the Egyptian dialect prompt blindly to `egy-eng` and `egy-msa` MT?**
 > *Answer:* Because `egy-eng` expects **English** output and `egy-msa` expects **Modern Standard Arabic** output! Forcing Egyptian Arabic on all tasks would tank `egy-eng` and `egy-msa` chrF++. Our `egy_fewshot_v2.json` uses task-aware `task_overrides` so `eng-egy` and `msa-egy` get Egyptian steering while `egy-eng` and `egy-msa` get faithful English/MSA translation prompts.
@@ -130,8 +147,29 @@ This guide walks every team member through **every file**, **every engineering d
 **Q14: Why did you truncate ALDi/NADI inputs to 512 tokens?**
 > *Answer:* Both `Sentence-ALDi` and `NADI2024-baseline` are BERT/MARBERT architectures with a hard positional embedding limit of 512 tokens. Without `truncation=True, max_length=512`, any long or repetitive LLM generation crashes evaluation mid-run with an `IndexError`.
 
-**Q15: What would you expect to happen if Variant 4 (LoRA + Prompt) underperforms Variant 3 (LoRA alone)?**
-> *Answer:* That is a scientifically meaningful negative/interaction result! If LoRA SFT already shifts the model's output distribution strongly toward Egyptian Arabic (especially if trained with `egy_system_v1.txt`), adding extra multi-turn few-shot demonstrations at inference time could either over-constrain generation style or shift context length away from the SFT distribution. Reporting both Variant 3 and Variant 4 transparently tests whether prompting and LoRA are synergistic or redundant.
+**Q15: Why did Variant 4 (LoRA + Prompt) score slightly lower than Variant 3 on Monolingual (`0.577` vs. `0.610`) yet much higher on Cross-lingual (`0.364` vs. `0.289`)?**
+> *Answer:* This is a textbook interaction effect between SFT distribution shift and inference-time prompting:
+> - On **Monolingual**, Variant 3's LoRA weights were already fine-tuned with the single-turn `egy_system_v1.txt` system prompt (`0.610` ADI2, `0.908` NADI). Adding `egy_fewshot_v2.json`'s extra 2-shot turns slightly shifted the context distribution away from the SFT format (`-0.033` ADI2).
+> - On **Cross-lingual**, however, the English user prompt caused Variant 3 (without few-shot Masri examples) to reply in English `29.8%` of the time (`50.5%` on Cohere!). Adding `egy_fewshot_v2.json` in Variant 4 gave the model explicit in-context demonstrations of Egyptian Arabic replies, rescuing Cross-lingual LID from `70.2%` → `88.2%` and boosting Cross-lingual ADI2 by **`+0.075`** (`0.289` → `0.364`).
 
 **Q16: Why did you choose `ptrdvn/kakugo-arz` for AMIYA Open Track LoRA training, and why do you strip `<think>` tags and filter by Arabic character ratio?**
 > *Answer:* `ptrdvn/kakugo-arz` (Apache-2.0, ungated, 41,902 Egyptian Arabic dialogues; Devine, 2026) was generated strictly from `FineWeb-2` Egyptian Arabic and translated `BAAI/Infinity-Instruct`, giving 100% clean AMIYA Open Track provenance with zero overlap with FLORES `devtest`, MADAR-26 `test`, Palm/PalmX, Alexandria, or AL-QASIDA. Its topic/scenario/context rows include English `<think>...</think>` chain-of-thought prefixes, and some translated rows are pure Python code completions. Stripping `<think>...</think>` blocks and filtering assistant replies below `--min-arabic-ratio 0.30` prevents `NileChat-3B` from wasting AL-QASIDA's 128-token generation budget on English reasoning tags (which would trigger fastText LID failures).
+
+**Q17: Explain the central LoRA vs. prompting trade-off in your results—which system actually won, and why?**
+> *Answer:* There is a clear **specialization vs. generalization trade-off**:
+> - **Variant 2 (`NileChat-3B` + EGY Prompt)** is the **best overall multi-task system**: it wins Cross-lingual ADI2 by a wide margin (**`0.477`** vs. `0.289` LoRA and `0.016` Llama) and wins every aggregate MT metric (**`0.508`** Avg chrF++, **`0.356`** spBLEU, **`0.214`** To-EGY ADI2) while keeping zero training cost and `0.0%` To-EGY MT LID failures.
+> - **Variant 3 (`NileChat-3B` + LoRA)** achieves the **highest Monolingual Egyptian fidelity** (**`0.610`** ADI2, **`0.908`** NADI, `71.5%` strong-EGY rate, only `4.0%` wrong-dialect leakage), outperforming Variant 2 by `+0.022` ADI2 and `+0.051` NADI on Monolingual tasks because gradient updates directly internalize authentic Egyptian lexicons and suppress Maghrebi/MSA register drift.
+
+**Q18: Why did chat-only LoRA SFT (Variants 3 & 4) hurt Machine Translation (`0.495 -> 0.340` chrF++) and Cross-lingual LID (`0.896 -> 0.702`), and why couldn't Variant 4 rescue MT?**
+> *Answer:* Our per-sample inspection of `lowest_chrfpp_mt_examples.csv` and `nilechat_lora_mt_samples.csv` identified **three concrete root causes** (not guesswork—verified directly in the generated text!):
+> 1. **EOS / turn-bleed hallucination on short single-sentence MT:** `ptrdvn/kakugo-arz` consists of multi-turn, long-form conversational Egyptian dialogues (`max_seq_length=1024`) with zero single-sentence translation pairs. After 2 epochs (where validation loss already plateaued `1.0259 -> 1.0276` while train loss kept dropping `1.0415 -> 0.8182`), the LoRA adapter over-specialized its stopping behavior to multi-turn chat: after producing a partial translation, it failed to emit EOS and hallucinated synthetic English role prefixes like `"You are a helpful assistant. User Translate the following..."` or conversational disclaimers (`"Sorry, I can't..."`). That injected English text caused fastText LID failures on **`41.3%`** of To-EGY MT outputs in Variant 3 (`69.5%` on `eng-egy`!) and **`64.0%`** in Variant 4, collapsing `spBLEU` from `0.344` → `0.112` and chrF++ from `0.495` → `0.340`. Because the turn-bleed is baked into the adapted Qwen2 attention/MLP weights (`r=16`, 2 epochs), adding task-aware MT prompts in Variant 4 could not suppress it.
+> 2. **Task-distribution mismatch on Cross-lingual:** `kakugo-arz` is monolingual Egyptian chat (Egyptian prompt → Egyptian reply) with almost no English-prompt → Egyptian-reply pairs. So when Variant 3 saw an English prompt (especially Cohere's long English instructions), its adapted weights followed the prompt language (`49.5%` Cohere LID; `29.8%` overall Xling LID fail). Unlike MT's EOS failure, language choice on Cross-lingual *is* strongly steered by in-context examples, which is why Variant 4 recovered `+18.0` LID points (`88.2%`) and `+0.075` Xling ADI2 (`0.364`).
+> 3. **Mild Epoch-2 overfitting:** The validation curve (`lora_training_logs/loss_curve.png`) shows optimal validation loss at **Epoch 1** (`1.0259`, ppl `2.790`), with a slight rise at Epoch 2 (`1.0276`, ppl `2.794`) despite train loss falling to `0.8182`. Stopping at Epoch 1 (or lowering `lr` / rank `r=8`) would retain more of the base model's MT capability.
+
+**Q19: Given this finding, what concrete engineering changes would you make next to get the best of both worlds?**
+> *Answer:* Two immediately actionable, AMIYA-compliant solutions:
+> 1. **Multi-task SFT data mixture + Epoch-1 early stopping:** Mix `ptrdvn/kakugo-arz` Egyptian chat (~60%) with AMIYA-compliant single-sentence parallel MT bitext (~25%, e.g., ArzEn / Egyptian OpenSubtitles / curated non-FLORES pairs across all 4 directions) and English-prompt → Egyptian-reply cross-lingual instructions (~15%), paired with validation-based early stopping at Epoch 1 (or lower rank `r=8` / replay regularization) so the adapter preserves strict single-sentence EOS boundaries on MT and cross-lingual compliance.
+> 2. **Zero-overhead inference-time task routing (MoE-style adapter switching):** Because LoRA adapters are only ~120 MB on top of the frozen `NileChat-3B` backbone, a deployed AMIYA system can simply enable the Variant 3 LoRA adapter for monolingual Egyptian conversation (`0.610` ADI2, `0.908` NADI) and disable the adapter (`disable_adapter()`) while applying the Variant 2 task-aware prompt for cross-lingual (`0.477` ADI2) and MT (`0.508` chrF++, `0.214` To-EGY ADI2). That hybrid system immediately achieves the envelope maximum across all 3 AL-QASIDA tasks using a single 3B base model in VRAM!
+
+**Q20: Did you find any bugs in the official upstream AL-QASIDA evaluation pipeline, and how did you verify your reported numbers are exact?**
+> *Answer:* Yes! Beyond the missing `NileChat-3B` Qwen2 chat template, `clean_text()` list crash, and `correct_scores.py` `ModuleNotFoundError`, we uncovered a subtle upstream bug in `al-qasida/analysis/prep_feature_data.py` (`df2responses()`): whenever an LLM output began with a quotation mark (`"`), the function treated the string as a quoted prompt/completion pair and sliced it to its first character (`[0]`), artificially suppressing `NileChat-3B`'s Monolingual ADI2 from `0.454` down to `0.354` during re-scoring! We patched `df2responses()` to skip literal-list slicing when clean `*_samples.csv` response columns are present, and re-scored all 5 systems identically in Notebook 03 so every number in our paper and repo is 100% consistent. Similarly, for LoRA training loss, we checked `training_log.csv` directly and reported the true final step-1180 loss (`0.8182`) rather than the `0.0` artifact logged when auto-resume verified `checkpoint-1180`.

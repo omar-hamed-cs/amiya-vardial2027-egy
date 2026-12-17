@@ -1,0 +1,48 @@
+{
+  "config": {
+    "model_id": "UBC-NLP/NileChat-3B",
+    "dataset_path": "ptrdvn/kakugo-arz",
+    "dataset_config": null,
+    "dataset_split": "train",
+    "train_samples": 9436,
+    "val_samples": 497,
+    "seed": 42,
+    "epochs": 2.0,
+    "batch_size": 8,
+    "grad_accum": 2,
+    "effective_batch_size": 16,
+    "learning_rate": 0.0002,
+    "max_seq_length": 1024,
+    "dtype": "torch.bfloat16",
+    "use_4bit": false,
+    "gradient_checkpointing": false,
+    "save_steps": 200,
+    "save_total_limit": 2,
+    "resumed_from_checkpoint": "/content/drive/MyDrive/AMIYA_VarDial2027_EGY/lora_runs/nilechat_lora_egy_s42/checkpoints/checkpoint-1180",
+    "strip_think_tags": true,
+    "min_arabic_ratio": 0.3,
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "lora_target_modules": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "gate_proj",
+      "up_proj",
+      "down_proj"
+    ],
+    "system_prompt_file": "/content/amiya_eval/src/prompts/egy_system_v1.txt",
+    "dry_run": false
+  },
+  "final_eval_metrics": {
+    "eval_loss": 1.0275771617889404,
+    "eval_runtime": 28.7973,
+    "eval_samples_per_second": 17.259,
+    "eval_steps_per_second": 2.188,
+    "epoch": 2.0,
+    "eval_perplexity": 2.7942875200587425
+  },
+  "num_log_entries": 121
+}
